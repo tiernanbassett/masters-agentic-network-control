@@ -31,3 +31,4 @@ interim_report/*.blg
 interim_report/*.lof
 interim_report/*.lot
 interim_report/main.pdf
+texput.log

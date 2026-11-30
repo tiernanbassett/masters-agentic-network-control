@@ -38,3 +38,8 @@
 - **22/11/2026:** ChatGPT used to assist in the coding of a configuration application and extending srsRan node to handle radio resource management control commands, using the same structure as the other apps, largely used for debugging and docker configurations.
 - **23/11/2026:** ChatGPT used to help format markdown files to make them more readable on GitHub. Content written by myself.
 - **23/11/2026:** ChatGPT used to create literature overview from my paper notes.
+- **24/11/2026:** ChatGPT used to proofread grammar and spelling in motivation paragraph.
+- **25/11/2026:** ChatGPT used to proofread grammar and spelling in project overview paragraph.
+- **26/11/2026:** ChatGPT used to proofread grammar and spelling in goals and objective paragraph.
+- **27/11/2026:** ChatGPT used to proofread grammar and spelling in progress to date paragraph.
+- **30/11/2026:** ChatGPT used to create literature overview from my paper notes.

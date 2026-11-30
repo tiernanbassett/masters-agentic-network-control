@@ -307,3 +307,23 @@ Experiment conducted in a simulation instead of a real network, so cant make any
 
 ### Critical Analysis
 The authors successfully deomonstrate how a rollback mechanism is useful, and can make a network safer and more stable. In a network controlled by an agent it would be very useful ad agents have their own limitations with hallucinations, context poisoning etc.
+
+# AgentRAN: An Agentic AI Architecture for Autonomous Control of Open 6G Networks
+
+**Author:** Elkael et al. (2026)
+
+**Description:** This paper demonstrates AgentRAN, which is an agentic AI architecture built on top of O-RAN, allowing the operator to use natural language.
+
+## Notes
+
+### Proposed Architecture
+Multiple high-level and low-level agents working on a natural language objective from the operator. Agents communicate with each other using A2A, as well as with the network using MCP. Guardrails for parameters and change magnitude.
+
+### Experimental Evaluation and Findings
+Two experiments. In the first one the operator changed objectives in a 5G network, and the agents successfuly changed the configuration. In experiment 2 the authors gave an ML intereference model unseen behaviour, which caused a deterioration in its predictions. The agents recognised this and retrained the model to improve predictions. Both experiments were repeated ten times and showed success
+
+### Relevance to My Dissertation
+MY dissertation has a similar closed loop architecture, with the agents using natural language to configure parameters and respond to their environment. The guardrails implemented are similar to mine too. The post-action safety is more amgibuous than mine with no explicit rollback or checkpointing.
+
+### Challenges and Critical Analysis
+As mentioned by the authors, network stability is still something that needs to be studied before AgentRAN is suitable for deploymeny. The experiments, while successful, don't display a comparison to other network control methods such as deep reinforcement learning.
