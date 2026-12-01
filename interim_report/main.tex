@@ -73,6 +73,16 @@ I have created three control applications: one for reading measurements, one for
 
 \section{Literature Review}
 
+\subsection{Wireless Network Control}
+Conventional network control includes the adjustment of network parameters and scheduling of radio resources. There are various approaches to the scheduling of radio resources, as discussed by Mamane et al. \cite{mamane2022scheduling}. Mamane et al. describe how these radio resources are divided into blocks of time and frequency, with the allocation of these blocks determined by a scheduling algorithm. Some conventional algorithms discussed by Mamane et al. include Proportional Fair (PF) and Round-Robin (RR). RR allocates radio resources equally among users, regardless of channel conditions or service requirements. PF considers the historical average throughput of each user and allocates radio resources based on their current achievable throughput relative to this average. These algorithms demonstrate a trade-off between fairness and throughput, with RR prioritising fairness in resource allocation and PF balancing fairness and throughput.
+
+As networks grow in complexity, however, these conventional algorithms may not be sufficient for certain network objectives. Mamane et al. discuss machine learning-based approaches to radio resource allocation, including reinforcement learning. Karamplias et al. \cite{karamplias2022towards} demonstrate the use of deep reinforcement learning (DRL) for transmission power control in a closed-loop simulated environment, showing improvements in network-wide throughput at times compared to an average transmission power baseline. A potential advantage of DRL over conventional scheduling algorithms, such as those described by Mamane et al. \cite{mamane2022scheduling}, is its ability to learn control strategies from network measurements and adapt to changing conditions. Similar to Mamane et al. discussing the use of different scheduling algorithms, Karamplias et al. discuss deploying different DRL models depending on network conditions and objectives.
+
+The O-RAN architecture provides a framework in which multiple control methods, such as those discussed by Karamplias et al. and Mamane et al., can be implemented. Polese et al. \cite{polese2023understanding} discuss the O-RAN architecture and how configurable control applications can be separated from the underlying network infrastructure. Within the architecture, the E2 interface allows the Near-RT RAN Intelligent Controller (RIC) to monitor and control RAN nodes, while the A1 interface allows the Near-RT RIC and Non-RT RIC to communicate. The Near-RT RIC operates on timescales of 10 ms to 1 second, while the Non-RT RIC operates on timescales greater than 1 second, allowing less time-sensitive and computationally intensive tasks to be handled separately. This modular architecture allows different control methods to be developed and tested, including agentic AI, without directly modifying the underlying network infrastructure.
+\subsection{AI-Native Networking and Agentic AI}
+\subsection{Agent Memory and Context}
+\subsection{Safety and Reliability}
+
 \section{Ethical, Gender and Inclusivity Considerations}
 
 \section{Plan of Work}
