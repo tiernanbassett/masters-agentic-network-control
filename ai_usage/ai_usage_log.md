@@ -43,3 +43,5 @@
 - **26/11/2026:** ChatGPT used to proofread grammar and spelling in goals and objective paragraph.
 - **27/11/2026:** ChatGPT used to proofread grammar and spelling in progress to date paragraph.
 - **30/11/2026:** ChatGPT used to create literature overview from my paper notes.
+- **01/12/2026:** ChatGPT used to proofread grammar and spelling in wireless network control paragraph.
+- **02/12/2026:** ChatGPT used to proofread grammar and spelling in AI-Native Networks and Agentic AI.
