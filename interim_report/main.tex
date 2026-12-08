@@ -6,6 +6,8 @@
 \usepackage{cite}
 \usepackage[hidelinks]{hyperref}
 \usepackage{parskip}
+\usepackage{tabularx}
+\usepackage{booktabs}
 
 % Title information
 \title{
@@ -120,7 +122,49 @@ In the context of LLMs and agentic AI, gender and racial biases are important co
 
 \subsection{Experimental Considerations}
 The experiments and testing for this dissertation will be conducted on an isolated and locally run OCUDU network. The system will not use any demographic or personal information. As the experiments will not involve human participants or personal data, ethical approval is not expected to be required. While the planned experiments do not involve real people, fairness will be taken into account when evaluating the controller's performance to assess if the controller is prioritising some devices at the expense of others. However, using a locally run and isolated network may not fully reflect real-world network conditions, and further work may require a larger experimental environment to further evaluate fairness and inclusivity.
+
 \section{Plan of Work}
+\subsection{Task Descriptions}
+\begin{enumerate}
+\item The first task will be to complete the end-to-end experimental setup. This includes connecting the LLM to the LangGraph workflow and integrating the workflow with the MCP tools provided by the three applications. OCUDU needs to be fully configured to allow the agent to modify multiple parameters rather than only the physical resource block (PRB) allocation. The configuration and rollback applications need to be completed and integrated into the architecture. Once the implementation is complete, the integrated system will be tested using an agent to verify that it functions as intended.
+\item The next task will be to implement and test the pre-action and post-action safety mechanisms. This includes implementing command validation rules within the configuration application to constrain network parameter changes. It also involves implementing checkpointing and rollback functionality within the rollback application. Both safety mechanisms will be tested individually and as part of the end-to-end experimental setup, with their effects on autonomy, safety, and decision-making evaluated.
+\item Further research into agent memory management will be conducted, investigating both short-term and long-term memory. The existing SQLite-based implementation will be extended based on the findings of the research. The resulting memory storage and retrieval approach will be evaluated in terms of its effects on decision-making and latency.
+\item Alternative wireless network control methods will be further investigated, with at least two suitable methods selected for implementation and comparison with the agentic controller.
+\item Experiments will be conducted to compare the performance of the agentic controller with that of the selected alternative control methods. A range of network scenarios will be designed, with all control methods evaluated under equivalent experimental conditions. Appropriate evaluation metrics will be defined, and experimental data will be collected to assess autonomy, network performance, safety, and latency.
+\item The experimental data will be analysed to identify key findings and draw conclusions. The findings will be used to assess the applicability of an agentic wireless network controller in terms of autonomy, safety, network performance, and latency, and to identify any trade-offs between these factors.
+\item Further literature research will be conducted to inform and refine architectural and experimental design decisions. Additional experiments may be conducted where necessary.
+\item The final dissertation will be drafted and refined. The dissertation will include a detailed motivation, literature review, justification of architectural design, description of experimental methodology, critical analysis of results, conclusions, and recommendations for future work.
+\item The final presentation will be prepared, refined, and rehearsed. The presentation will take place in March 2027.
+\item The final dissertation will be submitted after incorporating feedback received from the supervisor.
+\end{enumerate}
+\subsection{Key Milestones and Dependencies}
+\begin{table}[htbp]
+    \centering
+    \small
+    \begin{tabularx}{\textwidth}{@{}lXll@{}}
+        \toprule
+        \textbf{ID} & \textbf{Milestone} & 
+        \textbf{Target Date} & \textbf{Dependencies} \\
+        \midrule
+        M1 & Completion of experimental setup & 15 Jan 2027 & -- \\
+        M2 & Implementation and testing of safety mechanisms & 22 Jan 2027 & M1 \\
+        M3 & Implementation of agent memory management & 22 Jan 2027 & M1 \\
+        M4 & Implementation of alternative control methods & 29 Jan 2027 & M1 \\
+        M5 & Completion of experimental evaluation & 15 Feb 2027 & M1--M4 \\
+        M6 & Completion of data analysis & 22 Feb 2027 & M5 \\
+        M7 & Completion of further literature research & 26 Feb 2027 & -- \\
+        M8 & Completion of first dissertation draft & 9 Mar 2027 & M5--M7 \\
+        M9 & Delivery of final presentation & March 2027 & M6 \\
+        M10 & Final dissertation submission & 9 Apr 2027 & M8, M9 \\
+        \bottomrule
+    \end{tabularx}
+    \caption{Project milestones and dependencies.}
+    \label{tab:milestones}
+\end{table}
+
+The key milestones and dependencies are outlined in Table~\ref{tab:milestones}. The implementation of safety mechanisms and memory management methods can take place largely in parallel with the development of the experimental setup. However, the end-to-end setup is required to test their integration. Alternative control methods will then be selected and implemented using the same OCUDU configuration. Once the first four milestones have been achieved, the main experimental evaluation can be conducted. Data analysis will be conducted alongside the experimental evaluation, with conclusions drawn once the evaluation is complete. Further literature research, presentation preparation, and dissertation writing can take place in parallel, with the literature research informing the dissertation draft. Following the presentation, any further feedback will be incorporated into the dissertation before final submission.
+\subsection{Risks and Contingencies}
+\subsection{Project Timeline and Gantt Chart}
 
 \bibliographystyle{IEEEtran}
 \bibliography{references}
