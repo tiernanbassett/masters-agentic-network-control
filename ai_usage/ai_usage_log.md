@@ -45,3 +45,11 @@
 - **30/11/2026:** ChatGPT used to create literature overview from my paper notes.
 - **01/12/2026:** ChatGPT used to proofread grammar and spelling in wireless network control paragraph.
 - **02/12/2026:** ChatGPT used to proofread grammar and spelling in AI-Native Networks and Agentic AI.
+- **04/12/2026:** ChatGPT used to proofread grammar and spelling in Agentic Memory and Context.
+- **06/12/2026:** ChatGPT used to proofread grammar and spelling in Safety and reliability.
+- **06/12/2026:** ChatGPT used to proofread grammar and spelling in research gap.
+- **07/12/2026:** ChatGPT used to proofread grammar and spelling in ethics gender and inclusivity considerations.
+- **08/12/2026:** ChatGPT used to proofread grammar and spelling in tasks, milestones, and dependencies.
+- **08/12/2026:** ChatGPT used to help with formatting dependencies table in LaTex.
+- **09/12/2026:** ChatGPT used to help with issues with risk table in LaTex.
+

@@ -8,6 +8,10 @@
 \usepackage{parskip}
 \usepackage{tabularx}
 \usepackage{booktabs}
+\usepackage{placeins}
+\usepackage{float}
+\usepackage{array}
+\usepackage{pgfgantt}
 
 % Title information
 \title{
@@ -164,7 +168,103 @@ The experiments and testing for this dissertation will be conducted on an isolat
 
 The key milestones and dependencies are outlined in Table~\ref{tab:milestones}. The implementation of safety mechanisms and memory management methods can take place largely in parallel with the development of the experimental setup. However, the end-to-end setup is required to test their integration. Alternative control methods will then be selected and implemented using the same OCUDU configuration. Once the first four milestones have been achieved, the main experimental evaluation can be conducted. Data analysis will be conducted alongside the experimental evaluation, with conclusions drawn once the evaluation is complete. Further literature research, presentation preparation, and dissertation writing can take place in parallel, with the literature research informing the dissertation draft. Following the presentation, any further feedback will be incorporated into the dissertation before final submission.
 \subsection{Risks and Contingencies}
+Due to the dependencies outlined in the previous section and the technical complexity of the proposed architecture, there are several risks that may cause delays or jeopardise the completion of the project. To mitigate the potential consequences of these risks, contingency plans have been established to maximise the likelihood of achieving meaningful research outcomes.
+
+\begin{table}[H]
+    \centering
+    \small
+    \begin{tabularx}{\textwidth}{@{}l
+        >{\raggedright\arraybackslash}p{3cm}
+        ll
+        >{\raggedright\arraybackslash}X@{}}
+        \toprule
+        \textbf{ID} & \textbf{Risk} & 
+        \textbf{Likelihood} & \textbf{Impact} & 
+        \textbf{Contingency} \\
+        \midrule
+        R1 & End-to-end integration issues & Medium & High & Reduce the complexity of the end-to-end setup, potentially by reducing the number of configurable network parameters. If OCUDU integration is unsuccessful, dummy network nodes could be used as an alternative experimental environment. If end-to-end integration cannot be achieved, individual components of the architecture may be evaluated independently. \\
+        R2 & OCUDU configuration limitations & Medium & Medium & Focus on supported OCUDU parameters, such as PRB allocation, which has already been successfully configured. Adapt the experimental setup, safety mechanisms, and alternative control methods to be compatible with these parameters.  \\
+        R3 & Safety implementation issues & Low & High & As the controller already provides command validation functionality, the rollback mechanism could be simplified to restore only the most recent known safe configuration. As a last resort, the rollback mechanism could be omitted and the research scope reviewed in consultation with the supervisor. \\
+        R4 & Memory management issues & Medium & Medium & Extend the existing SQLite-based implementation using a simpler memory management approach, potentially inspired by the approach used in AgentRAN. If necessary, reduce the scope of the experimental evaluation of memory storage and retrieval methods. \\
+        R5 & Baseline implementation issues & Low  & High & Select simpler alternative control methods compatible with the experimental setup. If this is unsuccessful, investigate suitable existing benchmarks for comparative evaluation, alongside a demonstration of the agentic controller using OCUDU. \\
+        R6 & Excessive LLM Latency & Medium & Medium & Investigate alternative LLMs with lower inference latency and evaluate the controller over longer control intervals. If latency remains excessive, investigate its implications for the applicability of agentic AI in wireless network control. \\
+        \bottomrule
+    \end{tabularx}
+    \caption{Project risks and contingency plans.}
+    \label{tab:risks}
+\end{table}
+
+The risks and contingency plans are outlined in Table~\ref{tab:risks}. Difficulties completing the end-to-end experimental setup represent the most significant risk due to the number of subsequent milestones dependent on its completion. However, contingency plans have been established, including the independent evaluation of architectural components if end-to-end integration cannot be achieved. If the contingency plans are not sufficient, the research scope will be reviewed as a last resort. Any scope reviews or reductions will be conducted in consultation with the supervisor.
+
+\FloatBarrier
 \subsection{Project Timeline and Gantt Chart}
+\begin{figure}[H]
+    \centering
+    \resizebox{\textwidth}{!}{%
+        \begin{ganttchart}[
+            time slot format=isodate,
+            x unit=0.085cm,
+            y unit title=0.6cm,
+            y unit chart=0.65cm,
+            hgrid,
+            title height=0.8,
+            bar height=0.55,
+            bar label font=\small,
+            title label font=\small\bfseries,
+            bar/.append style={draw=none}
+        ]{2026-12-14}{2027-04-09}
+
+        \gantttitlecalendar{year, month=shortname} \\
+
+        \ganttbar[bar/.append style={fill=red}]
+            {T1: Experimental setup}
+            {2026-12-14}{2027-01-15} \\
+
+        \ganttbar[bar/.append style={fill=red}]
+            {T2: Safety mechanisms}
+            {2027-01-04}{2027-01-22} \\
+
+        \ganttbar[bar/.append style={fill=red}]
+            {T3: Memory management}
+            {2027-01-04}{2027-01-22} \\
+
+        \ganttbar[bar/.append style={fill=red}]
+            {T4: Alternative control methods}
+            {2027-01-16}{2027-01-29} \\
+
+        \ganttbar[bar/.append style={fill=orange}]
+            {T5: Experimental evaluation}
+            {2027-01-30}{2027-02-15} \\
+
+        \ganttbar[bar/.append style={fill=orange}]
+            {T6: Data analysis}
+            {2027-01-30}{2027-02-22} \\
+
+        \ganttbar[bar/.append style={fill=yellow}]
+            {T7: Further literature research}
+            {2026-12-14}{2027-02-26} \\
+
+        \ganttbar[bar/.append style={fill=green}]
+            {T8: Dissertation drafting}
+            {2027-02-01}{2027-03-09} \\
+
+        \ganttbar[bar/.append style={fill=green}]
+            {T9: Final presentation}
+            {2027-02-23}{2027-03-31} \\
+
+        \ganttbar[bar/.append style={fill=green}]
+            {T10: Final refinement and submission}
+            {2027-03-10}{2027-04-09} \\
+
+        \ganttmilestone{Submission deadline}{2027-04-09}
+
+        \end{ganttchart}%
+    }
+    \caption{Proposed project timeline and task durations.}
+    \label{fig:gantt}
+\end{figure}
+
+The Gantt chart in Figure~\ref{fig:gantt} illustrates the planned tasks, their estimated durations, and target dates of completion. As the presentation date has not yet been confirmed, 31 March 2027 has been used as a placeholder for the completion of Task 9 and will be updated once the date is confirmed. Implementation tasks are highlighted in red, experimental evaluation and analysis tasks are highlighted in orange, literature research is highlighted in yellow, and writing, presentation, and submission tasks are highlighted in green. The Gantt chart will be used to monitor project progress and identify potential delays in completing tasks.
 
 \bibliographystyle{IEEEtran}
 \bibliography{references}
