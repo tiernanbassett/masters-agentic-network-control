@@ -27,6 +27,9 @@ import websocket
 class SrsranNode(ControlledEntity):
     available_measurements = [
         "session_id",
+        "cell_timestamp",
+        "du_timestamp",
+        "ue_timestamp",
 
         # OCUDU cell and DU metrics
         "cell_average_latency",
@@ -35,6 +38,7 @@ class SrsranNode(ControlledEntity):
 
         # UE-level metrics (from ue_info measurement)
         "pci",
+        "ue_pci",
         "rnti",
         "dl_bitrate",
         "ul_bitrate",
@@ -47,6 +51,7 @@ class SrsranNode(ControlledEntity):
         "ul_nof_ok",
         "ul_nof_nok",
         "bsr",
+        "dl_bs",
         "cqi",
         "ri",
         "ul_snr",
@@ -93,6 +98,70 @@ class SrsranNode(ControlledEntity):
         with urlopen(request, timeout=5) as response:
             return json.load(response)
 
+    def _get_ue_measurements(self):
+        """Retrieve the latest single-UE scheduler measurements."""
+
+        ue_rows = self._query_sql(
+            "SELECT * FROM ue "
+            "WHERE time >= now() - INTERVAL '30 seconds' "
+            "ORDER BY time DESC LIMIT 1"
+        )
+
+        if not ue_rows:
+            return {}
+
+        ue = ue_rows[0]
+        measurements = {}
+        if ue.get("time") is not None:
+            measurements["ue_timestamp"] = ue["time"]
+
+        field_mapping = {
+            "pci": "ue_pci",
+            "rnti": "rnti",
+            "dl_brate": "dl_bitrate",
+            "ul_brate": "ul_bitrate",
+            "dl_mcs": "dl_mcs",
+            "ul_mcs": "ul_mcs",
+            "dl_nof_ok": "dl_nof_ok",
+            "dl_nof_nok": "dl_nof_nok",
+            "ul_nof_ok": "ul_nof_ok",
+            "ul_nof_nok": "ul_nof_nok",
+            "bsr": "bsr",
+            "dl_bs": "dl_bs",
+            "cqi": "cqi",
+            "dl_ri": "ri",
+            "pusch_snr_db": "pusch_snr_db",
+            "pucch_snr_db": "pucch_snr_db",
+        }
+
+        for source, target in field_mapping.items():
+            value = ue.get(source)
+
+            if value is not None:
+                if source == "rnti" and isinstance(value, str):
+                    value = int(value, 16) if value.lower().startswith("0x") else int(value)
+
+                measurements[target] = float(value)
+
+        # Remove unavailable or invalid CQI values.
+        cqi = measurements.get("cqi")
+
+        if cqi is not None and not 0 <= cqi <= 15:
+            measurements.pop("cqi")
+
+        # Derive block error ratios from report counters.
+        for direction in ("dl", "ul"):
+            ok = measurements.get(f"{direction}_nof_ok")
+            nok = measurements.get(f"{direction}_nof_nok")
+
+            if ok is not None and nok is not None:
+                total = ok + nok
+
+                if ok >= 0 and nok >= 0 and total > 0:
+                    measurements[f"{direction}_bler"] = nok / total
+
+        return measurements
+
     def _poll_influxdb(self):
         """Poll OCUDU cell and DU measurements from InfluxDB 3."""
         while True:
@@ -101,12 +170,14 @@ class SrsranNode(ControlledEntity):
 
                 # Get the latest cell measurements
                 cell_rows = self._query_sql(
-                    "SELECT pci, average_latency FROM cell "
+                    "SELECT time, pci, average_latency FROM cell "
                     "WHERE time >= now() - INTERVAL '30 seconds' "
                     "ORDER BY time DESC LIMIT 1"
                 )
 
                 if cell_rows:
+                    if cell.get("time") is not None:
+                        measurements["cell_timestamp"] = cell["time"]
                     cell = cell_rows[0]
 
                     if cell.get("pci") is not None:
@@ -119,7 +190,7 @@ class SrsranNode(ControlledEntity):
 
                 # Get the latest MAC performance measurements
                 du_rows = self._query_sql(
-                    "SELECT du_high_mac_dl_0_cpu_usage_percent, "
+                    "SELECT time, du_high_mac_dl_0_cpu_usage_percent, "
                     "du_high_mac_dl_0_average_latency_us "
                     "FROM du "
                     "WHERE time >= now() - INTERVAL '30 seconds' "
@@ -129,13 +200,25 @@ class SrsranNode(ControlledEntity):
 
                 if du_rows:
                     du = du_rows[0]
-
+                    if du.get("time") is not None:
+                        measurements["du_timestamp"] = du["time"]
                     for field in [
                         "du_high_mac_dl_0_cpu_usage_percent",
                         "du_high_mac_dl_0_average_latency_us",
                     ]:
                         if du.get(field) is not None:
                             measurements[field] = float(du[field])
+
+                # Retrieve the latest UE measurements.
+                try:
+                    ue_measurements = self._get_ue_measurements()
+                    measurements.update(ue_measurements)
+
+                except Exception as e:
+                    print(
+                        f"[InfluxDB] Error retrieving UE measurements: {e}",
+                        flush=True,
+                    )
 
                 # Store the latest observation
                 with self._metrics_lock:
@@ -147,6 +230,8 @@ class SrsranNode(ControlledEntity):
                     print("[InfluxDB] No recent OCUDU measurements", flush=True)
 
             except Exception as e:
+                with self._metrics_lock:
+                    self._latest_metrics = {}
                 print(f"[InfluxDB] Error polling: {e}", flush=True)
 
             sleep(self._poll_interval)
