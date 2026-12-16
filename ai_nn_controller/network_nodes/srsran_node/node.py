@@ -21,6 +21,7 @@ import json
 from urllib.request import Request, urlopen
 import os
 import websocket
+import re
 
 
 @node(name="srsRAN")
@@ -96,7 +97,18 @@ class SrsranNode(ControlledEntity):
         )
 
         with urlopen(request, timeout=5) as response:
-            return json.load(response)
+            rows = json.load(response)
+
+        for row in rows:
+            timestamp = row.get("time")
+
+            if isinstance(timestamp, str) and re.fullmatch(
+                r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?",
+                timestamp,
+            ):
+                row["time"] = timestamp + "Z"
+
+        return rows
 
     def _get_ue_measurements(self):
         """Retrieve the latest single-UE scheduler measurements."""
@@ -176,9 +188,9 @@ class SrsranNode(ControlledEntity):
                 )
 
                 if cell_rows:
+                    cell = cell_rows[0]
                     if cell.get("time") is not None:
                         measurements["cell_timestamp"] = cell["time"]
-                    cell = cell_rows[0]
 
                     if cell.get("pci") is not None:
                         measurements["pci"] = float(cell["pci"])

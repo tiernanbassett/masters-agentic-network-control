@@ -1,0 +1,13 @@
+services:
+  redis:
+    ports: !override []
+
+  aic_register:
+    ports: !override []
+
+  node_msg_broker:
+    ports: !override []
+
+  srsran_reader:
+    ports: !override
+      - "127.0.0.1:8000:8000"

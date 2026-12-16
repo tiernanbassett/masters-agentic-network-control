@@ -1,0 +1,8 @@
+services:
+  5gc:
+    ports: !override
+      - "127.0.0.1:9999:9999"
+
+  grafana:
+    ports: !override
+      - "127.0.0.1:3300:3000"
