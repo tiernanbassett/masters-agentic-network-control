@@ -54,4 +54,5 @@
 - **09/12/2026:** ChatGPT used to help with issues with risk table in LaTex.
 - **15/12/2026:** ChatGPT collaborated with to create measurement retrieval unit tests.
 - **16/12/2026:** ChatGPT collaborated with to set up VPS, as well as debug telemetry problem and associated fixes.
+- **17/12/2026:** ChatGPT collaborated with to create rrm policy change tests and troubleshoot ocudu timing and buffer issues.
 

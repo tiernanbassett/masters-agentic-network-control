@@ -6,3 +6,7 @@ services:
   grafana:
     ports: !override
       - "127.0.0.1:3300:3000"
+
+  telegraf:
+    environment:
+      PYTHONUNBUFFERED: "1"

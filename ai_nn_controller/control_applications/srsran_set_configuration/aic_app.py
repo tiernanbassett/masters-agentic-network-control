@@ -42,7 +42,7 @@ class SrsranConfigApp(AicApp):
     read_measurements = {}
 
     # Disabled until configuration execution and rollback are ready
-    control_functions = {}
+    control_functions = {10: ["SET_RRM_POLICY"]}
 
     MIN_PRB_POLICY_RATIO = 0
     MAX_PRB_POLICY_RATIO = 100
