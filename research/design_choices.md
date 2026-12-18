@@ -63,7 +63,11 @@ Checkpointing and rollback. Checkpoint would be before add_command is called and
 All safety will be seperate to the agentic harness
 
 ## Agent Action Space
-Different parameters, to be finalised, known ones at the moment are prb allocation and pwer
+Looked into the OCUDU source code, existing rrm_policy_ratio_set command changes PRB allocation for slices. Simulated UE seems to use SRB1 which belongs to the default signalling slice so unsure whether changing slice configurations would actually affect it.
+
+Tested changing max_rb_size in pdsch through the yml configuration which worked. Could modify OCUDU to expose this through the websocket, possibly do the same for pusch and max_ue_mcs. Need to test MCS first.
+
+Also need some way of retrieving the current configuration for checkpointing and verifying changes have actually been applied. OCUDU can potentially return success even when no matching slice is found.
 
 ## Agent memory
 Past actions + associated results, past measurements, past parameters (could possibly combine measurmeents and parameters into one tool call), could use timestamps for actions and the following measurements. Need to know the current measurements + configuration, as well as the last one (checkpoint) in case of rollback.

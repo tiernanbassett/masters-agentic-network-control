@@ -26,6 +26,20 @@ Currently using gnb_simulated_dev_ue_delay7.yml, 20MHz bandwidth, time scaling o
 
 Was getting a lot of real-time failures, possibly due to shared CPUs on the VPS. Tried increasing max_proc_delay from the default of 5 to 7 to give more time for processing. Seems to have helped, approximately 43% less real-time failure warnings on average across 2 tests compared to the original test. Need to do more testing to see how consistent this is.
 
+Tested changing max_rb_size in pdsch to see if limiting the number of PRBs would affect the simulated UE. Tested with the original configuration, 25 PRBs, 10 PRBs and then back to the original configuration. Took 12 measurements over 2 minutes for each.
+
+Average downlink throughput went from 55.04Mbps to 28.78Mbps and 11.28Mbps respectively, then back to 55.86Mbps after restoring the original configuration. Uplink throughput stayed roughly the same throughout.
+
+Currently have to restart the gNB to change this, need to look into modifying OCUDU to allow this to be changed through the websocket.
+
+Also tested changing max_ue_mcs in pdsch with the original configuration, MCS 18, MCS 10 and then back to the original configuration. Used the previous recovery test as the baseline.
+
+Average downlink throughput went from 55.86Mbps to 35.88Mbps and 19.87Mbps respectively, then back to 55.91Mbps after restoring the original configuration. Uplink throughput stayed roughly the same throughout.
+
+Was expecting BLER to decrease with lower MCS but results were inconsistent, possibly affected by the real-time failures on the VPS. Need to investigate further.
+
+Both max_rb_size and max_ue_mcs seem suitable for exposing to the agent. Need to modify OCUDU to allow these to be changed dynamically.
+
 ## InfluxDB
 
 Changed from in-memory storage to file-based storage due to WSL crashes. Tested restarting the container and the measurements were still there afterwards.
@@ -67,3 +81,5 @@ Some measurements unavailable or contain simulated placeholder values.
 Need to enable and test actual configuration changes on OCUDU and implement rollback.
 
 Encountered an issue where the srsRAN node was no longer registered despite still running and sending alive messages. Restarting the node resolved this, need to investigate why this happened.
+
+Had the same issue again with the srsRAN node losing registration despite still sending alive messages. Also noticed the node ignores the response to alive messages so doesn't attempt to register again.
