@@ -57,6 +57,7 @@ Average measurement age went from 27.08s to 5.61s across 24 requests before and 
 - local-changes.patch: InfluxDB modification and symbolic link workaround for Windows.
 - linux-changes.patch: Only includes the InfluxDB modification.
 - docker-compose.vps.yml: Restricts exposed ports to localhost and disables python output buffering in Telegraf.
+- patches/0001-ue-prb-telemetry.patch: Modified OCUDU to include the configured uplink and downlink PRB limits in the existing UE measurements. Also fixed a potential issue when looking up an unknown RNTI.
 
 ## Current Progress
 
@@ -71,6 +72,12 @@ Successfully retrieved and stored 2 fresh observations using LangGraph, both con
 Configuration application successfully running on the VPS alongside the measurement application.
 
 Tested issuing PRB configurations through MCP. Invalid configuration rejected by the command validator, valid configuration successfully sent through the message broker and received by the srsRAN node adapter. Actual execution on OCUDU still disabled.
+
+Modified the OCUDU C++ source code to include max_dl_prbs and max_ul_prbs in the measurements sent to InfluxDB. Rebuilt the gNB docker image.
+
+Tested retrieving the new fields from InfluxDB, 275 across 5 consecutive measurements. This is the default unrestricted UE limit, the cell itself only has 51 PRBs.
+
+Need to test if these values update correctly when changing the UE configuration through the websocket.
 
 ## Current Issues
 

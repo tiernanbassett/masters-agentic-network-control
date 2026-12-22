@@ -56,3 +56,4 @@
 - **16/12/2026:** ChatGPT collaborated with to set up VPS, as well as debug telemetry problem and associated fixes.
 - **17/12/2026:** ChatGPT collaborated with to create rrm policy change tests and troubleshoot ocudu timing and buffer issues.
 - **18/12/2026:** ChatGPT collaborated with to investigate AI-NNC registration issues, walk through OCUDU source code, and help test changing PRB allocations and MCS.
+- **21/12/2026:** ChatGPT used to help investigate the OCUDU C++ source code and expose metrics and configurations.

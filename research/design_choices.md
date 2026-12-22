@@ -58,16 +58,16 @@ Make use of websocket + json, flow: agent sends configs to app, app commands hav
 In the app there is a command_validator in AI-NNC, this can act as a guardrail in my loop
 
 ## Post-action safety
-Checkpointing and rollback. Checkpoint would be before add_command is called and saves the configuration at that time from the network. Rollback is done by the app as well, unsure what logic to go with (likely use measurements that check performance, must be mindful of other factors like increased network traffic though)
+Checkpoint before add_command is called to save the current configuration. Agent then observes the next measurements and decides if a rollback is needed. Rollback itself handled by a separate app.
 
-All safety will be seperate to the agentic harness
+Need to make sure measurements are actually from after the configuration change and consider other factors that could affect performance (increased network traffic etc.)
 
 ## Agent Action Space
-Looked into the OCUDU source code, existing rrm_policy_ratio_set command changes PRB allocation for slices. Simulated UE seems to use SRB1 which belongs to the default signalling slice so unsure whether changing slice configurations would actually affect it.
+Looked further into the OCUDU source code, can already change PRB limits for individual UEs but existing RIC implementation applies the same limits to both uplink and downlink. Could extend this to allow changing them independently through websocket commands.
 
-Tested changing max_rb_size in pdsch through the yml configuration which worked. Could modify OCUDU to expose this through the websocket, possibly do the same for pusch and max_ue_mcs. Need to test MCS first.
+Rather than adding another websocket command to retrieve configurations, modified OCUDU to include max_dl_prbs and max_ul_prbs in the existing measurements sent to InfluxDB. Tested this and both returned 275 (default unrestricted UE limit, cell itself only has 51 PRBs).
 
-Also need some way of retrieving the current configuration for checkpointing and verifying changes have actually been applied. OCUDU can potentially return success even when no matching slice is found.
+Thinking of having one get_network_summary() tool which returns all measurements + current configuration. Agent can then decide what commands to issue, if a rollback is needed or if no action is needed. Command validators in the apps act as pre-action guardrails.
 
 ## Agent memory
 Past actions + associated results, past measurements, past parameters (could possibly combine measurmeents and parameters into one tool call), could use timestamps for actions and the following measurements. Need to know the current measurements + configuration, as well as the last one (checkpoint) in case of rollback.

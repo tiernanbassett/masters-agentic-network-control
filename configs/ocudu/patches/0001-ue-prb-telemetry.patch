@@ -1,0 +1,152 @@
+diff --git a/apps/helpers/metrics/json_generators/du_high/scheduler.cpp b/apps/helpers/metrics/json_generators/du_high/scheduler.cpp
+index 40bc0a2560..d6e27336df 100644
+--- a/apps/helpers/metrics/json_generators/du_high/scheduler.cpp
++++ b/apps/helpers/metrics/json_generators/du_high/scheduler.cpp
+@@ -41,6 +41,12 @@ void to_json(nlohmann::json& json, const scheduler_ue_metrics& metrics)
+   json["ue"]   = metrics.ue_index;
+   json["pci"]  = metrics.pci;
+   json["rnti"] = metrics.rnti;
++  if (metrics.max_dl_prbs.has_value()) {
++    json["max_dl_prbs"] = *metrics.max_dl_prbs;
++  }
++  if (metrics.max_ul_prbs.has_value()) {
++    json["max_ul_prbs"] = *metrics.max_ul_prbs;
++  }
+   json["cqi"]  = (metrics.cqi_stats.get_nof_observations() > 0)
+                      ? static_cast<uint8_t>(std::round(metrics.cqi_stats.get_mean()))
+                      : -1;
+diff --git a/include/ocudu/scheduler/scheduler_metrics.h b/include/ocudu/scheduler/scheduler_metrics.h
+index 192f5fd83e..43bb81a52a 100644
+--- a/include/ocudu/scheduler/scheduler_metrics.h
++++ b/include/ocudu/scheduler/scheduler_metrics.h
+@@ -28,6 +28,10 @@ struct scheduler_ue_metrics {
+   pci_t pci;
+   /// Currently used C-RNTI for this UE.
+   rnti_t rnti;
++  /// Configured maximum number of PRBs per PDSCH grant for this UE.
++  std::optional<unsigned> max_dl_prbs;
++  /// Configured maximum number of PRBs per PUSCH grant for this UE.
++  std::optional<unsigned> max_ul_prbs;
+   /// Average MCS index used for DL grants.
+   sch_mcs_index dl_mcs;
+   /// Number of RBs used for PDSCH.
+diff --git a/lib/du/du_high/du_manager/du_ue/du_ue_manager.cpp b/lib/du/du_high/du_manager/du_ue/du_ue_manager.cpp
+index 7321cf9564..56a24aa0cf 100644
+--- a/lib/du/du_high/du_manager/du_ue/du_ue_manager.cpp
++++ b/lib/du/du_high/du_manager/du_ue/du_ue_manager.cpp
+@@ -217,8 +217,12 @@ const du_ue* du_ue_manager::find_ue(du_ue_index_t ue_index) const
+ du_ue* du_ue_manager::find_rnti(rnti_t rnti)
+ {
+   auto it = rnti_to_ue_index.find(rnti);
++  if (it == rnti_to_ue_index.end()) {
++    return nullptr;
++  }
++
+   ocudu_assert(ue_db.contains(it->second), "Detected invalid container state for rnti={}", rnti);
+-  return it != rnti_to_ue_index.end() ? &ue_db[it->second] : nullptr;
++  return &ue_db[it->second];
+ }
+ 
+ du_ue* du_ue_manager::find_f1ap_ue_id(gnb_du_ue_f1ap_id_t f1ap_ue_id)
+diff --git a/lib/scheduler/cell_event_manager.cpp b/lib/scheduler/cell_event_manager.cpp
+index f6bbd07a08..e01c790b5d 100644
+--- a/lib/scheduler/cell_event_manager.cpp
++++ b/lib/scheduler/cell_event_manager.cpp
+@@ -552,13 +552,18 @@ void cell_event_manager::handle_positioning_measurement_request(const positionin
+ void cell_event_manager::handle_ue_creation(ue_config_update_event ev)
+ {
+   dispatcher->push("UE creation", [this, ev = std::move(ev)]() mutable {
+-    const du_ue_index_t ue_index = ev.get_ue_index();
+-    const rnti_t        crnti    = ev.next_config().crnti;
+-    const pci_t         pci      = ev.next_config().pcell_common_cfg().params.pci;
++    const du_ue_index_t ue_index    = ev.get_ue_index();
++    const rnti_t        crnti       = ev.next_config().crnti;
++    const pci_t         pci         = ev.next_config().pcell_common_cfg().params.pci;
++    const auto&         rrm_cfg     = ev.next_config().pcell_cfg().rrm_cfg();
++    const unsigned      max_dl_prbs = rrm_cfg.pdsch_grant_size_limits.stop();
++    const unsigned      max_ul_prbs = rrm_cfg.pusch_grant_size_limits.stop();
++
+     if (ue_ev_handler.handle_ue_creation(std::move(ev))) {
+       // Trace/log event.
+       ev_logger.enqueue(scheduler_event_logger::ue_creation_event{ue_index, crnti, cell_cfg.cell_index});
+       metrics.handle_ue_creation(ue_index, crnti, pci);
++      metrics.set_ue_prb_limits(ue_index, max_dl_prbs, max_ul_prbs);
+     }
+   });
+ }
+@@ -566,12 +571,17 @@ void cell_event_manager::handle_ue_creation(ue_config_update_event ev)
+ void cell_event_manager::handle_ue_reconfiguration(ue_config_update_event ev)
+ {
+   dispatcher->push("UE reconfiguration", [this, ev = std::move(ev)]() mutable {
+-    const du_ue_index_t ue_index = ev.get_ue_index();
+-    const rnti_t        crnti    = ev.next_config().crnti;
++    const du_ue_index_t ue_index    = ev.get_ue_index();
++    const rnti_t        crnti       = ev.next_config().crnti;
++    const auto&         rrm_cfg     = ev.next_config().pcell_cfg().rrm_cfg();
++    const unsigned      max_dl_prbs = rrm_cfg.pdsch_grant_size_limits.stop();
++    const unsigned      max_ul_prbs = rrm_cfg.pusch_grant_size_limits.stop();
++
+     if (ue_ev_handler.handle_ue_reconfiguration(std::move(ev))) {
+       // Trace/log event.
+       ev_logger.enqueue(scheduler_event_logger::ue_reconf_event{ue_index, crnti});
+       metrics.handle_ue_reconfiguration(ue_index);
++      metrics.set_ue_prb_limits(ue_index, max_dl_prbs, max_ul_prbs);
+     }
+   });
+ }
+diff --git a/lib/scheduler/logging/cell_metrics_handler.cpp b/lib/scheduler/logging/cell_metrics_handler.cpp
+index 31a6bebb2c..80582ad97f 100644
+--- a/lib/scheduler/logging/cell_metrics_handler.cpp
++++ b/lib/scheduler/logging/cell_metrics_handler.cpp
+@@ -103,6 +103,19 @@ void cell_metrics_handler::handle_ue_reconfiguration(du_ue_index_t ue_index)
+   }
+ }
+ 
++void cell_metrics_handler::set_ue_prb_limits(du_ue_index_t ue_index,
++                                            unsigned      max_dl_prbs,
++                                            unsigned      max_ul_prbs)
++{
++  if (not enabled() or not ues.contains(ue_index)) {
++    return;
++  }
++
++  auto& ue       = ues[ue_index];
++  ue.max_dl_prbs = max_dl_prbs;
++  ue.max_ul_prbs = max_ul_prbs;
++}
++
+ void cell_metrics_handler::handle_ue_deletion(du_ue_index_t ue_index)
+ {
+   if (not enabled()) {
+@@ -679,6 +692,8 @@ cell_metrics_handler::ue_metric_context::compute_report(std::chrono::microsecond
+   ret.ue_index            = ue_index;
+   ret.pci                 = pci;
+   ret.rnti                = rnti;
++  ret.max_dl_prbs         = max_dl_prbs;
++  ret.max_ul_prbs         = max_ul_prbs;
+   ret.cqi_stats           = data.cqi;
+   ret.dl_ri_stats         = data.dl_ri;
+   uint8_t mcs             = data.nof_dl_cws > 0 ? std::round(static_cast<float>(data.dl_mcs) / data.nof_dl_cws) : 0;
+diff --git a/lib/scheduler/logging/cell_metrics_handler.h b/lib/scheduler/logging/cell_metrics_handler.h
+index 7f67c8c9cf..dc92ecddfd 100644
+--- a/lib/scheduler/logging/cell_metrics_handler.h
++++ b/lib/scheduler/logging/cell_metrics_handler.h
+@@ -100,6 +100,8 @@ class cell_metrics_handler final : public sched_metrics_ue_configurator
+     pci_t         pci;
+     du_ue_index_t ue_index;
+     rnti_t        rnti;
++    std::optional<unsigned> max_dl_prbs;
++    std::optional<unsigned> max_ul_prbs;
+     /// Set when the UE has been removed. The context is kept until the next periodic report so that metrics accumulated
+     /// since the last report (e.g. CRC KOs) are reported instead of discarded, and is erased right after.
+     bool               pending_removal = false;
+@@ -213,6 +215,9 @@ public:
+   /// \brief Register UE reconfiguration.
+   void handle_ue_reconfiguration(du_ue_index_t ue_index) override;
+ 
++  /// Updates the configured PRB grant limits reported for a UE.
++  void set_ue_prb_limits(du_ue_index_t ue_index, unsigned max_dl_prbs, unsigned max_ul_prbs);
++
+   /// \brief Register removal of a UE.
+   void handle_ue_deletion(du_ue_index_t ue_index) override;
+ 
