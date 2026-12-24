@@ -1,0 +1,829 @@
+diff --git a/apps/units/flexible_o_du/o_du_high/du_high/commands/du_high_remote_commands.cpp b/apps/units/flexible_o_du/o_du_high/du_high/commands/du_high_remote_commands.cpp
+index cee89265b3..2c14afa9d6 100644
+--- a/apps/units/flexible_o_du/o_du_high/du_high/commands/du_high_remote_commands.cpp
++++ b/apps/units/flexible_o_du/o_du_high/du_high/commands/du_high_remote_commands.cpp
+@@ -7,6 +7,8 @@
+ #include "nlohmann/json.hpp"
+ #include "ocudu/ran/arfcn.h"
+ #include "ocudu/ran/pci.h"
++#include "ocudu/ran/resource_block.h"
++#include "ocudu/ran/rnti.h"
+ #include "ocudu/ran/sib/cell_reselection.h"
+ #include "ocudu/ran/ssb/ssb_configuration.h"
+ #include <limits>
+@@ -268,6 +270,61 @@ expected<nlohmann::json, std::string> rrm_policy_ratio_remote_command::execute(c
+   return make_unexpected("RRM policy ratio remote command procedure failed to be applied by the DU");
+ }
+ 
++expected<nlohmann::json, std::string> ue_prb_limits_remote_command::execute(const nlohmann::json& json)
++{
++  if (!json.is_object()) {
++    return make_unexpected("UE PRB configuration must be a JSON object");
++  }
++
++  odu::du_ue_prb_config_request req{};
++
++  // Validate the UE identifier.
++  auto rnti_key = json.find("rnti");
++  if (rnti_key == json.end()) {
++    return make_unexpected("'rnti' field is missing and it is mandatory");
++  }
++
++  uint16_t rnti = 0;
++  if (auto res = parse_int_in_range<to_underlying(rnti_t::MIN_CRNTI), to_underlying(rnti_t::MAX_CRNTI)>(
++          rnti, *rnti_key, "rnti");
++      !res) {
++    return make_unexpected(res.error());
++  }
++
++  req.rnti = to_rnti(rnti);
++
++  // Validate the optional downlink PRB limit.
++  auto dl_key = json.find("max_dl_prbs");
++  if (dl_key != json.end()) {
++    unsigned max_dl_prbs = 0;
++    if (auto res = parse_int_in_range<1, MAX_NOF_PRBS>(max_dl_prbs, *dl_key, "max_dl_prbs"); !res) {
++      return make_unexpected(res.error());
++    }
++    req.max_dl_prbs = max_dl_prbs;
++  }
++
++  // Validate the optional uplink PRB limit.
++  auto ul_key = json.find("max_ul_prbs");
++  if (ul_key != json.end()) {
++    unsigned max_ul_prbs = 0;
++    if (auto res = parse_int_in_range<1, MAX_NOF_PRBS>(max_ul_prbs, *ul_key, "max_ul_prbs"); !res) {
++      return make_unexpected(res.error());
++    }
++    req.max_ul_prbs = max_ul_prbs;
++  }
++
++  // Require at least one configuration change.
++  if (!req.max_dl_prbs.has_value() && !req.max_ul_prbs.has_value()) {
++    return make_unexpected("At least one of 'max_dl_prbs' or 'max_ul_prbs' must be provided");
++  }
++
++  if (configurator.handle_sync_ue_prb_config(req).success) {
++    return {};
++  }
++
++  return make_unexpected("UE PRB configuration procedure failed to be applied by the DU");
++}
++
+ /// Parses a NR cell global identifier (PLMN + NCI) from a JSON cell entry.
+ static expected<nr_cell_global_id_t, std::string> parse_cgi(const nlohmann::json& cell)
+ {
+diff --git a/apps/units/flexible_o_du/o_du_high/du_high/commands/du_high_remote_commands.h b/apps/units/flexible_o_du/o_du_high/du_high/commands/du_high_remote_commands.h
+index e1a37e1db8..c36e66ef32 100644
+--- a/apps/units/flexible_o_du/o_du_high/du_high/commands/du_high_remote_commands.h
++++ b/apps/units/flexible_o_du/o_du_high/du_high/commands/du_high_remote_commands.h
+@@ -46,6 +46,27 @@ public:
+   expected<nlohmann::json, std::string> execute(const nlohmann::json& json) override;
+ };
+ 
++/// Remote command that modifies UE-specific PRB grant limits.
++class ue_prb_limits_remote_command : public app_services::remote_command
++{
++  odu::du_configurator& configurator;
++
++public:
++  explicit ue_prb_limits_remote_command(odu::du_configurator& configurator_) : configurator(configurator_) {}
++
++  // See interface for documentation.
++  std::string_view get_name() const override { return "ue_prb_limits_set"; }
++
++  // See interface for documentation.
++  std::string_view get_description() const override
++  {
++    return "Modifies UE-specific downlink and uplink PRB grant limits";
++  }
++
++  // See interface for documentation.
++  expected<nlohmann::json, std::string> execute(const nlohmann::json& json) override;
++};
++
+ /// \brief Remote command that updates SIB contents without a cell restart.
+ ///
+ /// Supported SIBs: SIB2 (cell reselection), SIB3 (intra-frequency neighbors), SIB4 (inter-frequency neighbors).
+diff --git a/apps/units/flexible_o_du/o_du_high/o_du_high_unit_factory.cpp b/apps/units/flexible_o_du/o_du_high/o_du_high_unit_factory.cpp
+index 1eb50bbcc9..9632c32898 100644
+--- a/apps/units/flexible_o_du/o_du_high/o_du_high_unit_factory.cpp
++++ b/apps/units/flexible_o_du/o_du_high/o_du_high_unit_factory.cpp
+@@ -260,6 +260,8 @@ o_du_high_unit ocudu::make_o_du_high_unit(const o_du_high_unit_config&  o_du_hig
+       std::make_unique<ssb_modify_remote_command>(odu_unit.o_du_hi->get_du_high().get_du_configurator()));
+   odu_unit.commands.remote.push_back(
+       std::make_unique<rrm_policy_ratio_remote_command>(odu_unit.o_du_hi->get_du_high().get_du_configurator()));
++  odu_unit.commands.remote.push_back(
++      std::make_unique<ue_prb_limits_remote_command>(odu_unit.o_du_hi->get_du_high().get_du_configurator()));
+   odu_unit.commands.remote.push_back(
+       std::make_unique<sib_update_remote_command>(odu_unit.o_du_hi->get_du_high().get_du_configurator()));
+ 
+diff --git a/include/ocudu/du/du_high/du_manager/du_configurator.h b/include/ocudu/du/du_high/du_manager/du_configurator.h
+index 4079809fed..a0baca6128 100644
+--- a/include/ocudu/du/du_high/du_manager/du_configurator.h
++++ b/include/ocudu/du/du_high/du_manager/du_configurator.h
+@@ -9,6 +9,7 @@
+ #include "ocudu/f1ap/f1ap_ue_id_types.h"
+ #include "ocudu/ran/nr_cgi.h"
+ #include "ocudu/ran/ntn.h"
++#include "ocudu/ran/rnti.h"
+ #include "ocudu/ran/rrm.h"
+ #include "ocudu/ran/sib/system_info_config.h"
+ #include "ocudu/ran/slot_point.h"
+@@ -39,6 +40,21 @@ struct du_mac_sched_control_config_response {
+   bool max_prb_alloc_result;
+ };
+ 
++/// UE-specific PRB grant limits to be configured during DU operation.
++struct du_ue_prb_config_request {
++  /// C-RNTI of the UE being reconfigured.
++  rnti_t rnti;
++  /// Maximum downlink PRB grant size. If absent, the existing limit is retained.
++  std::optional<unsigned> max_dl_prbs = std::nullopt;
++  /// Maximum uplink PRB grant size. If absent, the existing limit is retained.
++  std::optional<unsigned> max_ul_prbs = std::nullopt;
++};
++
++/// Result of a UE PRB configuration procedure.
++struct du_ue_prb_config_response {
++  bool success = false;
++};
++
+ /// Parameters of a cell that need to be configured during the DU cell operation.
+ struct du_cell_param_config_request {
+   du_cell_param_config_request() = default;
+@@ -128,6 +144,9 @@ public:
+   virtual async_task<du_mac_sched_control_config_response>
+   configure_ue_mac_scheduler(const du_mac_sched_control_config& cfg_req) = 0;
+ 
++  /// Applies UE-specific PRB grant limits and waits for the configuration procedure to complete.
++  virtual du_ue_prb_config_response handle_sync_ue_prb_config(const du_ue_prb_config_request& req) = 0;
++
+   /// \brief Apply new config updates requested from outside the DU, in a blocking fashion.
+   ///
+   /// The caller will block until the procedure is complete.
+diff --git a/include/ocudu/scheduler/scheduler_configurator.h b/include/ocudu/scheduler/scheduler_configurator.h
+index 6a7a0420de..1cc41dcfa8 100644
+--- a/include/ocudu/scheduler/scheduler_configurator.h
++++ b/include/ocudu/scheduler/scheduler_configurator.h
+@@ -133,6 +133,10 @@ struct sched_ue_config_request {
+   bool ue_specific_koffset_supported = false;
+   /// Whether this configuration was triggered by RRC.
+   causes cause = causes::other_rrc_proc;
++  /// Maximum downlink PRB grant size. If absent, the existing limit is retained.
++  std::optional<unsigned> max_dl_prbs = std::nullopt;
++  /// Maximum uplink PRB grant size. If absent, the existing limit is retained.
++  std::optional<unsigned> max_ul_prbs = std::nullopt;
+ };
+ 
+ /// Request to create a new UE in scheduler.
+diff --git a/lib/du/du_high/du_manager/du_manager_impl.cpp b/lib/du/du_high/du_manager/du_manager_impl.cpp
+index 60b1cafdd9..8dade32ed1 100644
+--- a/lib/du/du_high/du_manager/du_manager_impl.cpp
++++ b/lib/du/du_high/du_manager/du_manager_impl.cpp
+@@ -13,6 +13,7 @@
+ #include "procedures/du_mac_ntn_param_update_procedure.h"
+ #include "procedures/du_param_config_procedure.h"
+ #include "procedures/du_pws_broadcast_procedure.h"
++#include "procedures/du_ue_prb_configuration_procedure.h"
+ #include "procedures/du_ue_reset_procedure.h"
+ #include "procedures/du_ue_ric_configuration_procedure.h"
+ #include "procedures/f1c_disconnection_handling_procedure.h"
+@@ -163,6 +164,35 @@ du_manager_impl::configure_ue_mac_scheduler(const du_mac_sched_control_config& r
+   return launch_async<du_ue_ric_configuration_procedure>(reconf, ue_mng, params);
+ }
+ 
++du_ue_prb_config_response
++du_manager_impl::handle_sync_ue_prb_config(const du_ue_prb_config_request& req)
++{
++  sync_event                ev;
++  du_ue_prb_config_response resp{};
++
++  // Move to the DU manager execution context.
++  execute_until_success(
++      params.services.du_mng_exec, params.services.timers, [this, req, &resp, tk = ev.get_token()]() mutable {
++        // Keep the event token alive until the configuration procedure completes.
++        bool scheduled = main_ctrl_loop.schedule(
++            launch_async([this, req, &resp, tk = std::move(tk)](coro_context<async_task<void>>& ctx) {
++              CORO_BEGIN(ctx);
++
++              CORO_AWAIT_VALUE(resp, launch_async<du_ue_prb_configuration_procedure>(req, ue_mng, params));
++
++              CORO_RETURN();
++            }));
++
++        if (!scheduled) {
++          logger.warning("Failed to schedule UE PRB configuration procedure");
++        }
++      });
++
++  // Wait for the configuration procedure to complete or the task to be rejected.
++  ev.wait();
++  return resp;
++}
++
+ async_task<du_param_config_response> du_manager_impl::handle_operator_config(const du_param_config_request& req,
+                                                                              task_executor& continuation_exec)
+ {
+diff --git a/lib/du/du_high/du_manager/du_manager_impl.h b/lib/du/du_high/du_manager/du_manager_impl.h
+index 77e44c2a0a..2c745626e3 100644
+--- a/lib/du/du_high/du_manager/du_manager_impl.h
++++ b/lib/du/du_high/du_manager/du_manager_impl.h
+@@ -75,6 +75,7 @@ public:
+ 
+   async_task<du_mac_sched_control_config_response>
+   configure_ue_mac_scheduler(const du_mac_sched_control_config& reconf) override;
++  du_ue_prb_config_response handle_sync_ue_prb_config(const du_ue_prb_config_request& req) override;
+ 
+   du_param_config_response             handle_sync_operator_config(const du_param_config_request& req) override;
+   async_task<du_param_config_response> handle_operator_config(const du_param_config_request& req,
+diff --git a/lib/du/du_high/du_manager/du_ue/du_ue_manager.h b/lib/du/du_high/du_manager/du_ue/du_ue_manager.h
+index f26ab6846a..41a850fe27 100644
+--- a/lib/du/du_high/du_manager/du_ue/du_ue_manager.h
++++ b/lib/du/du_high/du_manager/du_ue/du_ue_manager.h
+@@ -66,10 +66,9 @@ public:
+ 
+   const auto& get_du_ues() const { return ue_db; }
+ 
+-  /// \brief Schedule an asynchronous task to be executed in the UE control loop.
+-  void schedule_async_task(du_ue_index_t ue_index, async_task<void> task) override
++  bool schedule_async_task(du_ue_index_t ue_index, async_task<void> task) override
+   {
+-    ue_ctrl_loop[ue_index].schedule(std::move(task));
++    return ue_ctrl_loop[ue_index].schedule(std::move(task));
+   }
+ 
+   gtpu_teid_pool& get_f1u_teid_pool() override { return f1u_teid_pool; }
+diff --git a/lib/du/du_high/du_manager/du_ue/du_ue_manager_repository.h b/lib/du/du_high/du_manager/du_ue/du_ue_manager_repository.h
+index 1d39d5f5dd..cd3a9c9fde 100644
+--- a/lib/du/du_high/du_manager/du_ue/du_ue_manager_repository.h
++++ b/lib/du/du_high/du_manager/du_ue/du_ue_manager_repository.h
+@@ -40,8 +40,8 @@ public:
+   /// \brief Access to the TEID pool that can be used to allocate/deallocate unique TEIDs for F1-U bearers.
+   virtual gtpu_teid_pool& get_f1u_teid_pool() = 0;
+ 
+-  /// \brief Schedule task for a given UE.
+-  virtual void schedule_async_task(du_ue_index_t ue_index, async_task<void> task) = 0;
++  /// Schedules a task for a given UE. Returns false if the task cannot be queued.
++  virtual bool schedule_async_task(du_ue_index_t ue_index, async_task<void> task) = 0;
+ };
+ 
+ } // namespace odu
+diff --git a/lib/du/du_high/du_manager/procedures/CMakeLists.txt b/lib/du/du_high/du_manager/procedures/CMakeLists.txt
+index d15dbba43a..abee4c7bcf 100644
+--- a/lib/du/du_high/du_manager/procedures/CMakeLists.txt
++++ b/lib/du/du_high/du_manager/procedures/CMakeLists.txt
+@@ -7,6 +7,7 @@ set(SOURCES
+         du_stop_procedure.cpp
+         du_cell_stop_procedure.cpp
+         du_ue_ric_configuration_procedure.cpp
++        du_ue_prb_configuration_procedure.cpp
+         du_param_config_procedure.cpp
+         du_mac_ntn_param_update_procedure.cpp
+         du_pws_broadcast_procedure.cpp
+diff --git a/lib/du/du_high/du_manager/procedures/du_ue_prb_configuration_procedure.cpp b/lib/du/du_high/du_manager/procedures/du_ue_prb_configuration_procedure.cpp
+new file mode 100644
+index 0000000000..3b9d14b6c6
+--- /dev/null
++++ b/lib/du/du_high/du_manager/procedures/du_ue_prb_configuration_procedure.cpp
+@@ -0,0 +1,92 @@
++// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
++
++#include "du_ue_prb_configuration_procedure.h"
++#include "ocudu/du/du_high/du_manager/du_manager_params.h"
++#include "ocudu/support/async/execute_on_blocking.h"
++
++using namespace ocudu;
++using namespace odu;
++
++du_ue_prb_configuration_procedure::du_ue_prb_configuration_procedure(
++    const du_ue_prb_config_request& request_,
++    du_ue_manager_repository&       ue_mng_,
++    const du_manager_params&        du_params_) :
++  request(request_), ue_mng(ue_mng_), du_params(du_params_)
++{
++}
++
++void du_ue_prb_configuration_procedure::operator()(
++    coro_context<async_task<du_ue_prb_config_response>>& ctx)
++{
++  CORO_BEGIN(ctx);
++
++  // Move to the DU manager execution context.
++  CORO_AWAIT(execute_on_blocking(du_params.services.du_mng_exec, du_params.services.timers));
++
++  // Execute the configuration within the UE task loop.
++  CORO_AWAIT(dispatch_ue_config_task());
++
++  CORO_RETURN(ue_config_completed.get());
++}
++
++manual_event<du_ue_prb_config_response>& du_ue_prb_configuration_procedure::dispatch_ue_config_task()
++{
++  // Reject requests without a PRB limit.
++  if (!request.max_dl_prbs.has_value() && !request.max_ul_prbs.has_value()) {
++    ue_config_completed.set(du_ue_prb_config_response{false});
++    return ue_config_completed;
++  }
++
++  du_ue* ue = ue_mng.find_rnti(request.rnti);
++  if (ue == nullptr) {
++    ue_config_completed.set(du_ue_prb_config_response{false});
++    return ue_config_completed;
++  }
++
++  const du_ue_index_t ue_index = ue->ue_index;
++
++  bool scheduled = ue_mng.schedule_async_task(
++      ue_index,
++      launch_async([this, ue_index, current_ue = static_cast<du_ue*>(nullptr)](
++                       coro_context<async_task<void>>& ctx) mutable {
++        CORO_BEGIN(ctx);
++
++        // Verify that the UE still matches the requested RNTI after queueing.
++        current_ue = ue_mng.find_ue(ue_index);
++        if (current_ue == nullptr || current_ue->rnti != request.rnti) {
++          ue_config_completed.set(du_ue_prb_config_response{false});
++          CORO_EARLY_RETURN();
++        }
++
++        CORO_AWAIT_VALUE(const mac_ue_reconfiguration_response result, handle_mac_config(*current_ue));
++
++        if (result.result) {
++          du_params.mac.mgr.get_ue_configurator().handle_ue_config_applied(result.ue_index);
++        }
++
++        ue_config_completed.set(du_ue_prb_config_response{result.result});
++        CORO_RETURN();
++      }));
++
++  // Signal failure if the UE task queue rejected the request.
++  if (!scheduled) {
++    ue_config_completed.set(du_ue_prb_config_response{false});
++  }
++
++  return ue_config_completed;
++}
++
++async_task<mac_ue_reconfiguration_response>
++du_ue_prb_configuration_procedure::handle_mac_config(const du_ue& ue)
++{
++  mac_ue_reconfiguration_request mac_request{};
++
++  mac_request.ue_index              = ue.ue_index;
++  mac_request.crnti                 = ue.rnti;
++  mac_request.pcell_index           = ue.pcell_index;
++  mac_request.sched_cfg.cause       = sched_ue_config_request::causes::not_rrc_proc;
++  mac_request.sched_cfg.max_dl_prbs = request.max_dl_prbs;
++  mac_request.sched_cfg.max_ul_prbs = request.max_ul_prbs;
++
++  return du_params.mac.mgr.get_ue_configurator().handle_ue_reconfiguration_request(mac_request);
++}
+diff --git a/lib/du/du_high/du_manager/procedures/du_ue_prb_configuration_procedure.h b/lib/du/du_high/du_manager/procedures/du_ue_prb_configuration_procedure.h
+new file mode 100644
+index 0000000000..62708826f9
+--- /dev/null
++++ b/lib/du/du_high/du_manager/procedures/du_ue_prb_configuration_procedure.h
+@@ -0,0 +1,40 @@
++// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
++
++#pragma once
++
++#include "../du_ue/du_ue_manager_repository.h"
++#include "ocudu/du/du_high/du_manager/du_configurator.h"
++#include "ocudu/mac/mac_ue_configurator.h"
++#include "ocudu/support/async/manual_event.h"
++
++namespace ocudu {
++namespace odu {
++
++/// Procedure for updating UE-specific PRB grant limits during DU operation.
++class du_ue_prb_configuration_procedure
++{
++public:
++  du_ue_prb_configuration_procedure(const du_ue_prb_config_request& request_,
++                                   du_ue_manager_repository&       ue_mng_,
++                                   const du_manager_params&        du_params_);
++
++  void operator()(coro_context<async_task<du_ue_prb_config_response>>& ctx);
++
++  const char* name() const { return "UE PRB configuration"; }
++
++private:
++  /// Dispatches the PRB configuration request to the UE task loop.
++  manual_event<du_ue_prb_config_response>& dispatch_ue_config_task();
++
++  /// Submits the requested PRB limits to the MAC.
++  async_task<mac_ue_reconfiguration_response> handle_mac_config(const du_ue& ue);
++
++  const du_ue_prb_config_request request;
++  du_ue_manager_repository&       ue_mng;
++  const du_manager_params&        du_params;
++
++  manual_event<du_ue_prb_config_response> ue_config_completed;
++};
++
++} // namespace odu
++} // namespace ocudu
+\ No newline at end of file
+diff --git a/lib/mac/mac_ctrl/mac_controller.cpp b/lib/mac/mac_ctrl/mac_controller.cpp
+index 31f4c2b3ec..dd94f36047 100644
+--- a/lib/mac/mac_ctrl/mac_controller.cpp
++++ b/lib/mac/mac_ctrl/mac_controller.cpp
+@@ -117,6 +117,28 @@ mac_controller::handle_ue_reconfiguration_request(const mac_ue_reconfiguration_r
+   const bool            had_cs_rnti = ue_ctx->cs_rnti != rnti_t::INVALID_RNTI;
+   std::optional<rnti_t> cs_rnti     = {};
+ 
++  // Preserve the existing configured grant when updating only PRB limits.
++  if (msg.sched_cfg.max_dl_prbs.has_value() || msg.sched_cfg.max_ul_prbs.has_value()) {
++    if (had_cs_rnti) {
++      cs_rnti = ue_ctx->cs_rnti;
++    }
++
++    // Reject mixed requests before modifying MAC resources.
++    if (msg.cs_rnti_requested || msg.assigned_cs_rnti.has_value() ||
++        !msg.bearers_to_addmod.empty() || !msg.bearers_to_rem.empty() ||
++        msg.mac_cell_group_cfg.has_value() || msg.phy_cell_group_cfg.has_value()) {
++      logger.warning("ue={}: Discarding PRB update combined with other MAC configuration changes.",
++                     msg.ue_index);
++
++      return launch_async([resp = mac_ue_reconfiguration_response{msg.ue_index, false, cs_rnti}](
++                              coro_context<async_task<mac_ue_reconfiguration_response>>& ctx) {
++        CORO_BEGIN(ctx);
++        CORO_RETURN(resp);
++      });
++    }
++
++    return launch_async<mac_ue_reconfiguration_procedure>(msg, cfg, ul_unit, dl_unit, sched_cfg, cs_rnti);
++  }
+   if (has_cg_in_request and not had_cs_rnti) {
+     // CG activation: allocate a new CS-RNTI.
+     rnti_t new_cs_rnti = rnti_table.allocate(/* is_cs_rnti */ true);
+diff --git a/lib/scheduler/config/sched_config_manager.cpp b/lib/scheduler/config/sched_config_manager.cpp
+index 3c3acbd462..5b067d932b 100644
+--- a/lib/scheduler/config/sched_config_manager.cpp
++++ b/lib/scheduler/config/sched_config_manager.cpp
+@@ -246,8 +246,26 @@ ue_config_update_event sched_config_manager::update_ue(const sched_ue_reconfigur
+   // Make a copy of the current UE dedicated config.
+   auto next_ded_cfg = std::make_unique<ue_configuration>(current_ue_cfg);
+ 
+-  // Apply the delta config.
+-  next_ded_cfg->update(added_cells, group_cfg_pool[group_idx]->reconf_ue(cfg_req));
++  // Apply PRB-only updates without changing unrelated UE configuration.
++  const auto& cfg = cfg_req.cfg;
++  if (cfg.max_dl_prbs.has_value() || cfg.max_ul_prbs.has_value()) {
++    if (cfg.cause != sched_ue_config_request::causes::not_rrc_proc ||
++        cfg.cells.has_value() || cfg.lc_config_list.has_value() ||
++        cfg.res_alloc_cfg.has_value() || cfg.drx_cfg.has_value() ||
++        cfg.meas_gap_cfg.has_value() || cfg.ue_specific_koffset_supported ||
++        cfg_req.cs_rnti.has_value()) {
++      logger.error("ue={}: Discarding PRB update combined with other configuration changes.", cfg_req.ue_index);
++      return ue_config_update_event{cfg_req.ue_index, *this};
++    }
++
++    if (!next_ded_cfg->try_update_prb_limits(cfg.max_dl_prbs, cfg.max_ul_prbs)) {
++      logger.error("ue={}: Discarding invalid UE PRB limits.", cfg_req.ue_index);
++      return ue_config_update_event{cfg_req.ue_index, *this};
++    }
++  } else {
++    // Apply the delta config.
++    next_ded_cfg->update(added_cells, group_cfg_pool[group_idx]->reconf_ue(cfg_req));
++  }
+ 
+   // Return RAII event.
+   return ue_config_update_event{
+diff --git a/lib/scheduler/config/ue_configuration.cpp b/lib/scheduler/config/ue_configuration.cpp
+index 3fc966de37..4a638cd875 100644
+--- a/lib/scheduler/config/ue_configuration.cpp
++++ b/lib/scheduler/config/ue_configuration.cpp
+@@ -642,7 +642,9 @@ ue_cell_configuration::ue_cell_configuration(const ue_cell_configuration& other)
+   multi_cells_configured(other.multi_cells_configured),
+   nof_dl_ports(other.nof_dl_ports)
+ {
+-  reconfigure(other.cell_ded);
++  // Preserve resource allocation settings across UE configuration updates.
++  set_rrm_config(other.rrm_cfg());
++  reconfigure(other.cell_ded, other.meas_gap_cfg, other.drx_cfg);
+ }
+ 
+ void ue_cell_configuration::reconfigure(const ue_cell_config_ptr&             ue_cell_params,
+@@ -754,7 +756,12 @@ ue_configuration::ue_configuration(du_ue_index_t                         ue_inde
+ }
+ 
+ ue_configuration::ue_configuration(const ue_configuration& other) :
+-  ue_index(other.ue_index), crnti(other.crnti), lc_list(other.lc_list), cs_rnti(other.cs_rnti)
++  ue_index(other.ue_index),
++  crnti(other.crnti),
++  lc_list(other.lc_list),
++  ue_drx_cfg(other.ue_drx_cfg),
++  ue_specific_koffset_supported(other.ue_specific_koffset_supported),
++  cs_rnti(other.cs_rnti)
+ {
+   // Update UE dedicated cell config.
+   for (const std::unique_ptr<ue_cell_configuration>& cell_cfg : other.du_cells) {
+@@ -826,6 +833,49 @@ void ue_configuration::update(const cell_common_configuration_list& common_cells
+   }
+ }
+ 
++bool ue_configuration::try_update_prb_limits(std::optional<unsigned> max_dl_prbs,
++                                            std::optional<unsigned> max_ul_prbs)
++{
++  if ((!max_dl_prbs.has_value() && !max_ul_prbs.has_value()) || nof_cells() == 0) {
++    return false;
++  }
++
++  // Validate all requested limits before modifying any cell.
++  for (const auto& cell_index : ue_cell_to_du_cell_index) {
++    const auto& cfg = du_cells[cell_index]->rrm_cfg();
++
++    if (max_dl_prbs.has_value() &&
++        (*max_dl_prbs <= cfg.pdsch_grant_size_limits.start() || *max_dl_prbs > MAX_NOF_PRBS)) {
++      return false;
++    }
++
++    if (max_ul_prbs.has_value() &&
++        (*max_ul_prbs <= cfg.pusch_grant_size_limits.start() || *max_ul_prbs > MAX_NOF_PRBS)) {
++      return false;
++    }
++  }
++
++  // Preserve existing resource allocation settings and update only the requested limits.
++  for (const auto& cell_index : ue_cell_to_du_cell_index) {
++    auto& cell = *du_cells[cell_index];
++    auto  cfg  = cell.rrm_cfg();
++
++    if (max_dl_prbs.has_value()) {
++      cfg.pdsch_grant_size_limits = {cfg.pdsch_grant_size_limits.start(),
++                                     static_cast<uint16_t>(*max_dl_prbs)};
++    }
++
++    if (max_ul_prbs.has_value()) {
++      cfg.pusch_grant_size_limits = {cfg.pusch_grant_size_limits.start(),
++                                     static_cast<uint16_t>(*max_ul_prbs)};
++    }
++
++    cell.set_rrm_config(cfg);
++  }
++
++  return true;
++}
++
+ bool ue_configuration::is_ue_cfg_complete() const
+ {
+   // [Implementation-defined] UE with only SRB0 configured is considered to not have complete UE configuration yet.
+diff --git a/lib/scheduler/config/ue_configuration.h b/lib/scheduler/config/ue_configuration.h
+index 193337e241..0cb416a2d1 100644
+--- a/lib/scheduler/config/ue_configuration.h
++++ b/lib/scheduler/config/ue_configuration.h
+@@ -316,6 +316,10 @@ public:
+   /// Update the UE dedicated configuration given a configuration request coming from outside the scheduler.
+   void update(const cell_common_configuration_list& common_cells, const ue_reconfig_params& reconf_params);
+ 
++  /// Updates the UE PRB grant limits while preserving unspecified limits and other resource allocation settings.
++  /// Returns false if either requested limit is invalid.
++  bool try_update_prb_limits(std::optional<unsigned> max_dl_prbs, std::optional<unsigned> max_ul_prbs);
++
+   /// Returns whether UE configuration is considered complete or not for scheduling the UE as a non-fallback UE.
+   /// \remark UE can be scheduled in fallback scheduler even if UE does not have a complete configuration.
+   bool is_ue_cfg_complete() const;
+diff --git a/tests/unittests/apps/units/flexible_du/du_high/du_high_remote_commands_test.cpp b/tests/unittests/apps/units/flexible_du/du_high/du_high_remote_commands_test.cpp
+index f437c20c8c..972894c49b 100644
+--- a/tests/unittests/apps/units/flexible_du/du_high/du_high_remote_commands_test.cpp
++++ b/tests/unittests/apps/units/flexible_du/du_high/du_high_remote_commands_test.cpp
+@@ -5,6 +5,7 @@
+ 
+ #include "apps/units/flexible_o_du/o_du_high/du_high/commands/du_high_remote_commands.h"
+ #include "ocudu/du/du_high/du_manager/du_configurator.h"
++#include "ocudu/ran/resource_block.h"
+ #include "ocudu/support/async/async_task.h"
+ #include <cstdint>
+ #include <gtest/gtest.h>
+@@ -31,6 +32,13 @@ public:
+     });
+   }
+ 
++  std::optional<odu::du_ue_prb_config_request> last_prb_req;
++
++  odu::du_ue_prb_config_response handle_sync_ue_prb_config(const odu::du_ue_prb_config_request& req) override
++  {
++    last_prb_req = req;
++    return odu::du_ue_prb_config_response{next_response_success};
++  }
+   odu::du_param_config_response handle_sync_operator_config(const odu::du_param_config_request& req) override
+   {
+     last_req = req;
+@@ -1181,3 +1189,152 @@ TEST(sib_update_remote_command, uint64_max_is_rejected_for_every_guarded_field)
+     expect_rejected(std::move(cell), std::string{"sib4."} + field);
+   }
+ }
++
++// --- ue_prb_limits_set: valid configuration requests ---
++
++TEST(ue_prb_limits_set_remote_command, accepts_downlink_only)
++{
++  capturing_du_configurator    mock;
++  ue_prb_limits_remote_command cmd{mock};
++
++  auto res = cmd.execute({{"rnti", 68}, {"max_dl_prbs", 25}});
++
++  ASSERT_TRUE(res.has_value()) << res.error();
++  ASSERT_TRUE(mock.last_prb_req.has_value());
++  EXPECT_EQ(mock.last_prb_req->rnti, to_rnti(68));
++  EXPECT_EQ(mock.last_prb_req->max_dl_prbs, 25u);
++  EXPECT_FALSE(mock.last_prb_req->max_ul_prbs.has_value());
++}
++
++TEST(ue_prb_limits_set_remote_command, accepts_uplink_only)
++{
++  capturing_du_configurator    mock;
++  ue_prb_limits_remote_command cmd{mock};
++
++  auto res = cmd.execute({{"rnti", 68}, {"max_ul_prbs", 40}});
++
++  ASSERT_TRUE(res.has_value()) << res.error();
++  ASSERT_TRUE(mock.last_prb_req.has_value());
++  EXPECT_EQ(mock.last_prb_req->rnti, to_rnti(68));
++  EXPECT_FALSE(mock.last_prb_req->max_dl_prbs.has_value());
++  EXPECT_EQ(mock.last_prb_req->max_ul_prbs, 40u);
++}
++
++TEST(ue_prb_limits_set_remote_command, accepts_independent_downlink_and_uplink_limits)
++{
++  capturing_du_configurator    mock;
++  ue_prb_limits_remote_command cmd{mock};
++
++  auto res = cmd.execute({{"rnti", 68}, {"max_dl_prbs", 25}, {"max_ul_prbs", 40}});
++
++  ASSERT_TRUE(res.has_value()) << res.error();
++  ASSERT_TRUE(mock.last_prb_req.has_value());
++  EXPECT_EQ(mock.last_prb_req->max_dl_prbs, 25u);
++  EXPECT_EQ(mock.last_prb_req->max_ul_prbs, 40u);
++}
++
++TEST(ue_prb_limits_set_remote_command, accepts_maximum_prb_limits)
++{
++  capturing_du_configurator    mock;
++  ue_prb_limits_remote_command cmd{mock};
++
++  auto res = cmd.execute({{"rnti", 68}, {"max_dl_prbs", MAX_NOF_PRBS}, {"max_ul_prbs", MAX_NOF_PRBS}});
++
++  ASSERT_TRUE(res.has_value()) << res.error();
++  ASSERT_TRUE(mock.last_prb_req.has_value());
++  EXPECT_EQ(mock.last_prb_req->max_dl_prbs, MAX_NOF_PRBS);
++  EXPECT_EQ(mock.last_prb_req->max_ul_prbs, MAX_NOF_PRBS);
++}
++// --- ue_prb_limits_set: invalid configuration requests ---
++
++TEST(ue_prb_limits_set_remote_command, rejects_missing_rnti)
++{
++  capturing_du_configurator    mock;
++  ue_prb_limits_remote_command cmd{mock};
++
++  auto res = cmd.execute({{"max_dl_prbs", 25}});
++
++  ASSERT_FALSE(res.has_value());
++  EXPECT_NE(res.error().find("rnti"), std::string::npos);
++  EXPECT_FALSE(mock.last_prb_req.has_value());
++}
++
++TEST(ue_prb_limits_set_remote_command, rejects_invalid_rnti)
++{
++  for (const auto& value : nlohmann::json::array({0, -1, 65520, 65536, 68.5, "68", true, nullptr})) {
++    SCOPED_TRACE(value.dump());
++
++    capturing_du_configurator    mock;
++    ue_prb_limits_remote_command cmd{mock};
++
++    auto res = cmd.execute({{"rnti", value}, {"max_dl_prbs", 25}});
++
++    ASSERT_FALSE(res.has_value());
++    EXPECT_NE(res.error().find("rnti"), std::string::npos);
++    EXPECT_FALSE(mock.last_prb_req.has_value());
++  }
++}
++
++TEST(ue_prb_limits_set_remote_command, rejects_missing_prb_limits)
++{
++  capturing_du_configurator    mock;
++  ue_prb_limits_remote_command cmd{mock};
++
++  auto res = cmd.execute({{"rnti", 68}});
++
++  ASSERT_FALSE(res.has_value());
++  EXPECT_FALSE(mock.last_prb_req.has_value());
++}
++
++TEST(ue_prb_limits_set_remote_command, rejects_invalid_prb_limits)
++{
++  const auto invalid_values = nlohmann::json::array(
++      {0, -1, MAX_NOF_PRBS + 1, 25.5, "25", true, nullptr, std::numeric_limits<uint64_t>::max()});
++
++  for (const auto& field : {"max_dl_prbs", "max_ul_prbs"}) {
++    for (const auto& value : invalid_values) {
++      SCOPED_TRACE(field);
++      SCOPED_TRACE(value.dump());
++
++      capturing_du_configurator    mock;
++      ue_prb_limits_remote_command cmd{mock};
++
++      nlohmann::json req = {{"rnti", 68}};
++      req[field]         = value;
++
++      auto res = cmd.execute(req);
++
++      ASSERT_FALSE(res.has_value());
++      EXPECT_NE(res.error().find(field), std::string::npos);
++      EXPECT_FALSE(mock.last_prb_req.has_value());
++    }
++  }
++}
++
++TEST(ue_prb_limits_set_remote_command, rejects_partially_invalid_request)
++{
++  capturing_du_configurator    mock;
++  ue_prb_limits_remote_command cmd{mock};
++
++  auto res = cmd.execute({{"rnti", 68}, {"max_dl_prbs", 25}, {"max_ul_prbs", 0}});
++
++  ASSERT_FALSE(res.has_value());
++  EXPECT_FALSE(mock.last_prb_req.has_value());
++}
++// --- ue_prb_limits_set: DU failure propagation ---
++
++TEST(ue_prb_limits_set_remote_command, propagates_du_configuration_failure)
++{
++  capturing_du_configurator    mock;
++  ue_prb_limits_remote_command cmd{mock};
++
++  mock.next_response_success = false;
++
++  auto res = cmd.execute({{"rnti", 68}, {"max_dl_prbs", 25}});
++
++  ASSERT_FALSE(res.has_value());
++  ASSERT_TRUE(mock.last_prb_req.has_value());
++  EXPECT_EQ(mock.last_prb_req->rnti, to_rnti(68));
++  EXPECT_EQ(mock.last_prb_req->max_dl_prbs, 25u);
++  EXPECT_NE(res.error().find("DU"), std::string::npos);
++}
+diff --git a/tests/unittests/du_manager/procedures/du_manager_procedure_test_helpers.h b/tests/unittests/du_manager/procedures/du_manager_procedure_test_helpers.h
+index edff17b56d..2a2af549de 100644
+--- a/tests/unittests/du_manager/procedures/du_manager_procedure_test_helpers.h
++++ b/tests/unittests/du_manager/procedures/du_manager_procedure_test_helpers.h
+@@ -94,9 +94,9 @@ public:
+   }
+   gtpu_teid_pool& get_f1u_teid_pool() override { return teid_pool; }
+ 
+-  void schedule_async_task(du_ue_index_t ue_index, async_task<void> task) override
++  bool schedule_async_task(du_ue_index_t ue_index, async_task<void> task) override
+   {
+-    ue_ctrl_loop.schedule(std::move(task));
++    return ue_ctrl_loop.schedule(std::move(task));
+   }
+ 
+   fifo_async_task_scheduler ue_ctrl_loop{128};
+diff --git a/tests/unittests/du_manager/sib19_value_tag_test.cpp b/tests/unittests/du_manager/sib19_value_tag_test.cpp
+index 93378dc38f..d72e85e7c7 100644
+--- a/tests/unittests/du_manager/sib19_value_tag_test.cpp
++++ b/tests/unittests/du_manager/sib19_value_tag_test.cpp
+@@ -35,6 +35,11 @@ public:
+     return launch_no_op_task(du_mac_sched_control_config_response{});
+   }
+ 
++  du_ue_prb_config_response handle_sync_ue_prb_config(const du_ue_prb_config_request&) override
++  {
++    return {false};
++  }
++
+   du_param_config_response handle_sync_operator_config(const du_param_config_request&) override { return {true}; }
+ 
+   async_task<du_param_config_response> handle_operator_config(const du_param_config_request&, task_executor&) override
+diff --git a/tests/unittests/e2/common/e2_test_helpers.h b/tests/unittests/e2/common/e2_test_helpers.h
+index a9109fb199..46d7c4d6f8 100644
+--- a/tests/unittests/e2/common/e2_test_helpers.h
++++ b/tests/unittests/e2/common/e2_test_helpers.h
+@@ -1096,6 +1096,10 @@ public:
+       CORO_RETURN(odu::du_mac_sched_control_config_response{true, true, true});
+     });
+   }
++  odu::du_ue_prb_config_response handle_sync_ue_prb_config(const odu::du_ue_prb_config_request&) override
++  {
++    return {false};
++  }
+   odu::du_param_config_response handle_sync_operator_config(const odu::du_param_config_request& req) override
+   {
+     return odu::du_param_config_response{};
+diff --git a/tests/unittests/e2/e2sm_ccc_control_executor_test.cpp b/tests/unittests/e2/e2sm_ccc_control_executor_test.cpp
+index c49c4f9961..1505172fa3 100644
+--- a/tests/unittests/e2/e2sm_ccc_control_executor_test.cpp
++++ b/tests/unittests/e2/e2sm_ccc_control_executor_test.cpp
+@@ -27,6 +27,10 @@ public:
+       CORO_RETURN(odu::du_mac_sched_control_config_response{true, true, true});
+     });
+   }
++  odu::du_ue_prb_config_response handle_sync_ue_prb_config(const odu::du_ue_prb_config_request&) override
++  {
++    return {false};
++  }
+   odu::du_param_config_response handle_sync_operator_config(const odu::du_param_config_request& req) override
+   {
+     return odu::du_param_config_response{};

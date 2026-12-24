@@ -63,9 +63,13 @@ Checkpoint before add_command is called to save the current configuration. Agent
 Need to make sure measurements are actually from after the configuration change and consider other factors that could affect performance (increased network traffic etc.)
 
 ## Agent Action Space
-Looked further into the OCUDU source code, can already change PRB limits for individual UEs but existing RIC implementation applies the same limits to both uplink and downlink. Could extend this to allow changing them independently through websocket commands.
+Looked further into the OCUDU source code, can already change PRB limits for individual UEs but existing RIC implementation applies the same limits to both uplink and downlink.
 
-Rather than adding another websocket command to retrieve configurations, modified OCUDU to include max_dl_prbs and max_ul_prbs in the existing measurements sent to InfluxDB. Tested this and both returned 275 (default unrestricted UE limit, cell itself only has 51 PRBs).
+Modified OCUDU to include max_dl_prbs and max_ul_prbs in the existing measurements sent to InfluxDB instead of adding another websocket command to retrieve configurations.
+
+Added ue_prb_limits_set websocket command to allow changing DL and UL PRB limits independently. Tested changing and restoring both without restarting the gNB. Seems to work well, limiting DL to 25 PRBs roughly halved throughput.
+
+Could use this to test how the agent responds to performance degradation caused by its own configuration changes. Still need to look into doing something similar with MCS.
 
 Thinking of having one get_network_summary() tool which returns all measurements + current configuration. Agent can then decide what commands to issue, if a rollback is needed or if no action is needed. Command validators in the apps act as pre-action guardrails.
 

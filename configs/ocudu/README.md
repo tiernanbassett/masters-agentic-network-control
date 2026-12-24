@@ -30,15 +30,13 @@ Tested changing max_rb_size in pdsch to see if limiting the number of PRBs would
 
 Average downlink throughput went from 55.04Mbps to 28.78Mbps and 11.28Mbps respectively, then back to 55.86Mbps after restoring the original configuration. Uplink throughput stayed roughly the same throughout.
 
-Currently have to restart the gNB to change this, need to look into modifying OCUDU to allow this to be changed through the websocket.
-
 Also tested changing max_ue_mcs in pdsch with the original configuration, MCS 18, MCS 10 and then back to the original configuration. Used the previous recovery test as the baseline.
 
 Average downlink throughput went from 55.86Mbps to 35.88Mbps and 19.87Mbps respectively, then back to 55.91Mbps after restoring the original configuration. Uplink throughput stayed roughly the same throughout.
 
 Was expecting BLER to decrease with lower MCS but results were inconsistent, possibly affected by the real-time failures on the VPS. Need to investigate further.
 
-Both max_rb_size and max_ue_mcs seem suitable for exposing to the agent. Need to modify OCUDU to allow these to be changed dynamically.
+Both PRB and MCS limits seem suitable for exposing to the agent. Can now change PRB limits dynamically, still need to look into MCS.
 
 ## InfluxDB
 
@@ -58,6 +56,9 @@ Average measurement age went from 27.08s to 5.61s across 24 requests before and 
 - linux-changes.patch: Only includes the InfluxDB modification.
 - docker-compose.vps.yml: Restricts exposed ports to localhost and disables python output buffering in Telegraf.
 - patches/0001-ue-prb-telemetry.patch: Modified OCUDU to include the configured uplink and downlink PRB limits in the existing UE measurements. Also fixed a potential issue when looking up an unknown RNTI.
+- patches/0002-runtime-ue-prb-control.patch: Modified OCUDU to allow changing DL and UL PRB limits independently through the websocket. Apply after 0001.
+
+Verified that applying both patches to the original OCUDU commit reproduces the modified source code.
 
 ## Current Progress
 
@@ -71,13 +72,19 @@ Successfully retrieved and stored 2 fresh observations using LangGraph, both con
 
 Configuration application successfully running on the VPS alongside the measurement application.
 
-Tested issuing PRB configurations through MCP. Invalid configuration rejected by the command validator, valid configuration successfully sent through the message broker and received by the srsRAN node adapter. Actual execution on OCUDU still disabled.
+Tested issuing PRB configurations through MCP. Invalid configuration rejected by the command validator, valid configuration successfully sent through the message broker and received by the srsRAN node adapter. Actual execution through AI-NNC still disabled.
 
 Modified the OCUDU C++ source code to include max_dl_prbs and max_ul_prbs in the measurements sent to InfluxDB. Rebuilt the gNB docker image.
 
 Tested retrieving the new fields from InfluxDB, 275 across 5 consecutive measurements. This is the default unrestricted UE limit, the cell itself only has 51 PRBs.
 
-Need to test if these values update correctly when changing the UE configuration through the websocket.
+Added ue_prb_limits_set websocket command to OCUDU. Tested changing DL and UL PRB limits independently and restoring both without restarting the gNB. Measurements updated correctly in InfluxDB.
+
+Changing the DL limit to 25 roughly halved throughput and restoring it to 275 brought throughput back up. Also tested invalid commands and an unknown RNTI, all rejected.
+
+Results in testing/configuration/runtime_prb_results.md.
+
+Saved the working docker image as ocudu/gnb:runtime-prb.
 
 ## Current Issues
 
@@ -85,7 +92,9 @@ Still getting real-time failures, need to investigate further and see how much o
 
 Some measurements unavailable or contain simulated placeholder values.
 
-Need to enable and test actual configuration changes on OCUDU and implement rollback.
+Need to integrate the new PRB command with AI-NNC and implement rollback.
+
+Need to look into changing MCS limits dynamically as well.
 
 Encountered an issue where the srsRAN node was no longer registered despite still running and sending alive messages. Restarting the node resolved this, need to investigate why this happened.
 
