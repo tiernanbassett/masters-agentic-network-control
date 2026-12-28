@@ -1,0 +1,355 @@
+diff --git a/apps/units/flexible_o_du/o_du_high/du_high/du_high_config.h b/apps/units/flexible_o_du/o_du_high/du_high/du_high_config.h
+index db86f9fefc..6c5b384ce2 100644
+--- a/apps/units/flexible_o_du/o_du_high/du_high/du_high_config.h
++++ b/apps/units/flexible_o_du/o_du_high/du_high/du_high_config.h
+@@ -1524,6 +1524,8 @@ struct du_high_unit_test_mode_ue_config {
+   unsigned i_1_2 = 0;
+   unsigned i_1_3 = 0;
+   unsigned i_2   = 0;
++  /// Enable simulated traffic on a dedicated data bearer for slice scheduling.
++  bool enable_slice_traffic = false;
+ };
+ 
+ /// gNB app Test Mode configuration.
+diff --git a/apps/units/flexible_o_du/o_du_high/du_high/du_high_config_cli11_schema.cpp b/apps/units/flexible_o_du/o_du_high/du_high/du_high_config_cli11_schema.cpp
+index 5db9d67ff3..163b186ce0 100644
+--- a/apps/units/flexible_o_du/o_du_high/du_high/du_high_config_cli11_schema.cpp
++++ b/apps/units/flexible_o_du/o_du_high/du_high/du_high_config_cli11_schema.cpp
+@@ -2902,6 +2902,11 @@ static void configure_cli11_test_ue_mode_args(CLI::App& app, du_high_unit_test_m
+       ->range(100, 60000);
+   add_option(app, "--pdsch_active", test_params.pdsch_active, "PDSCH enabled")->capture_default_str();
+   add_option(app, "--pusch_active", test_params.pusch_active, "PUSCH enabled")->capture_default_str();
++  add_option(app,
++             "--enable_slice_traffic",
++             test_params.enable_slice_traffic,
++             "Enable simulated traffic on a dedicated data bearer for slice scheduling")
++      ->capture_default_str();
+   add_option(app, "--cqi", test_params.cqi, "Channel Quality Information (CQI) to be forwarded to test UE.")
+       ->capture_default_str()
+       ->range(1, 15);
+diff --git a/apps/units/flexible_o_du/o_du_high/du_high/du_high_config_translators.cpp b/apps/units/flexible_o_du/o_du_high/du_high/du_high_config_translators.cpp
+index 7aa2ab98fe..5010bdc7c1 100644
+--- a/apps/units/flexible_o_du/o_du_high/du_high/du_high_config_translators.cpp
++++ b/apps/units/flexible_o_du/o_du_high/du_high/du_high_config_translators.cpp
+@@ -1603,7 +1603,8 @@ static odu::du_test_mode_config generate_test_mode_config(const du_high_unit_con
+                                                     test_ue.i_1_3,
+                                                     test_ue.i_2,
+                                                     attach_detach_duration,
+-                                                    std::chrono::milliseconds{test_ue.attach_detach_guard_duration_ms}};
++                                                    std::chrono::milliseconds{test_ue.attach_detach_guard_duration_ms},
++                                                    test_ue.enable_slice_traffic};
+ 
+   return test_cfg;
+ }
+diff --git a/apps/units/flexible_o_du/o_du_high/du_high/du_high_config_yaml_writer.cpp b/apps/units/flexible_o_du/o_du_high/du_high/du_high_config_yaml_writer.cpp
+index ec97e68cac..7c1c78f112 100644
+--- a/apps/units/flexible_o_du/o_du_high/du_high/du_high_config_yaml_writer.cpp
++++ b/apps/units/flexible_o_du/o_du_high/du_high/du_high_config_yaml_writer.cpp
+@@ -1225,6 +1225,7 @@ static YAML::Node build_du_high_testmode_section(const du_high_unit_test_mode_co
+     ue_node["attach_detach_guard_duration_ms"] = config.test_ue.attach_detach_guard_duration_ms;
+     ue_node["pdsch_active"]                    = config.test_ue.pdsch_active;
+     ue_node["pusch_active"]                    = config.test_ue.pusch_active;
++    ue_node["enable_slice_traffic"]            = config.test_ue.enable_slice_traffic;
+     ue_node["cqi"]                             = config.test_ue.cqi;
+     ue_node["ri"]                              = config.test_ue.ri;
+     ue_node["pmi"]                             = config.test_ue.pmi;
+diff --git a/include/ocudu/du/du_high/du_test_mode_config.h b/include/ocudu/du/du_high/du_test_mode_config.h
+index 357f41ab4e..f461b47d59 100644
+--- a/include/ocudu/du/du_high/du_test_mode_config.h
++++ b/include/ocudu/du/du_high/du_test_mode_config.h
+@@ -34,6 +34,8 @@ struct du_test_mode_config {
+     std::optional<std::chrono::milliseconds> attach_detach_duration;
+     /// \brief Guard period duration between a release cycle and the next creation cycle.
+     std::chrono::milliseconds attach_detach_guard_duration{1000};
++    /// Enable simulated traffic on a dedicated data bearer for slice scheduling.
++    bool enable_slice_traffic = false;
+   };
+ 
+   /// Creation of a phantom UE for test mode operation.
+diff --git a/lib/du/du_high/test_mode/mac_test_mode_adapter.cpp b/lib/du/du_high/test_mode/mac_test_mode_adapter.cpp
+index 766e51cf3f..fd0009b6bb 100644
+--- a/lib/du/du_high/test_mode/mac_test_mode_adapter.cpp
++++ b/lib/du/du_high/test_mode/mac_test_mode_adapter.cpp
+@@ -10,6 +10,9 @@
+ #include "ocudu/mac/mac_cell_timing_context.h"
+ #include "ocudu/mac/mac_factory.h"
+ #include "ocudu/ran/harq_id.h"
++#include "ocudu/scheduler/config/logical_channel_config_factory.h"
++#include "ocudu/support/async/async_no_op_task.h"
++#include <algorithm>
+ #include <functional>
+ #include <utility>
+ 
+@@ -52,6 +55,13 @@ private:
+   byte_buffer tx_sdu;
+ };
+ 
++/// Discards received MAC SDUs for the synthetic test UE data bearer.
++class test_ue_mac_sdu_rx_notifier : public mac_sdu_rx_notifier
++{
++public:
++  void on_new_sdu(byte_buffer_slice) override {}
++};
++
+ } // namespace
+ 
+ class mac_test_mode_adapter::mac_wrapper final : public mac_interface,
+@@ -334,7 +344,8 @@ void mac_test_mode_cell_adapter::forward_crc_ind_to_mac(const mac_crc_indication
+       continue;
+     }
+ 
+-    auto rx_pdu = create_test_pdu_with_bsr(cell_index, crc_msg.sl_rx, pdu.rnti, to_harq_id(pdu.harq_id));
++    const lcg_id_t traffic_lcg = test_ue_cfg.enable_slice_traffic ? NON_GBR_DRB_LCG_ID : SRB_LCG_ID;
++    auto rx_pdu = create_test_pdu_with_bsr(cell_index, crc_msg.sl_rx, pdu.rnti, to_harq_id(pdu.harq_id), traffic_lcg);
+     if (not rx_pdu.has_value()) {
+       logger.warning("TEST_MODE c-rnti={}: Unable to create test PDU with BSR", pdu.rnti);
+       continue;
+@@ -443,7 +454,8 @@ void mac_test_mode_cell_adapter::handle_msg4(const dl_msg_alloc& grant, slot_poi
+   }
+ 
+   if (test_ue_cfg.pusch_active) {
+-    auto rx_pdu = create_test_pdu_with_bsr(cell_index, sl_tx, crnti, to_harq_id(0));
++    const lcg_id_t traffic_lcg = test_ue_cfg.enable_slice_traffic ? NON_GBR_DRB_LCG_ID : SRB_LCG_ID;
++    auto rx_pdu = create_test_pdu_with_bsr(cell_index, sl_tx, crnti, to_harq_id(0), traffic_lcg);
+     if (not rx_pdu.has_value()) {
+       logger.warning("TEST_MODE c-rnti={}: Unable to create test PDU with BSR", crnti);
+     } else {
+@@ -580,12 +592,25 @@ void mac_test_mode_adapter::inject_ul_ccch_msg(slot_point      sl_rx,
+ 
+ mac_cell_controller& mac_test_mode_adapter::add_cell(const mac_cell_creation_request& cell_cfg)
+ {
++  // Store the configured slice identity for synthetic test UE traffic.
++  if (test_ue.enable_slice_traffic) {
++    const auto& members = cell_cfg.sched_req.rrm_policy_members;
++    report_fatal_error_if_not(members.size() == 1,
++                              "Slice traffic test mode requires exactly one RRM policy member per cell");
++
++    if (test_slice_members.size() <= cell_cfg.cell_index) {
++      test_slice_members.resize(cell_cfg.cell_index + 1);
++    }
++    test_slice_members[cell_cfg.cell_index] = members.front().rrc_member;
++  }
++
+   // Create cell in real MAC.
+   mac_cell_controller& cell = mac_adapted->get_cell_manager().add_cell(cell_cfg);
+ 
+   // Create the cell in the MAC test mode.
+   auto func_dl_bs_push = [this](du_ue_index_t ue_index) {
+-    handle_dl_buffer_state_update({ue_index, lcid_t::LCID_SRB1, TEST_UE_DL_BUFFER_STATE_UPDATE_SIZE});
++    const lcid_t traffic_lcid = test_ue.enable_slice_traffic ? LCID_MIN_DRB : lcid_t::LCID_SRB1;
++    handle_dl_buffer_state_update({ue_index, traffic_lcid, TEST_UE_DL_BUFFER_STATE_UPDATE_SIZE});
+   };
+ 
+   auto new_cell =
+@@ -616,6 +641,10 @@ void mac_test_mode_adapter::remove_cell(du_cell_index_t cell_index)
+   // Remove cell in the MAC test mode.
+   cell_info_handler[cell_index].reset();
+ 
++  if (cell_index < test_slice_members.size()) {
++    test_slice_members[cell_index].reset();
++  }
++
+   // Remove cell in real MAC.
+   mac_adapted->get_cell_manager().remove_cell(cell_index);
+ }
+@@ -623,7 +652,10 @@ void mac_test_mode_adapter::remove_cell(du_cell_index_t cell_index)
+ void mac_test_mode_adapter::handle_dl_buffer_state_update(const mac_dl_buffer_state_indication_message& dl_bs)
+ {
+   mac_dl_buffer_state_indication_message dl_bs_copy = dl_bs;
+-  if (is_test_ue(dl_bs.ue_index) and test_ue.pdsch_active and dl_bs.lcid != LCID_SRB0) {
++  const bool is_traffic_channel =
++      test_ue.enable_slice_traffic ? dl_bs.lcid == LCID_MIN_DRB : dl_bs.lcid != LCID_SRB0;
++
++  if (is_test_ue(dl_bs.ue_index) and test_ue.pdsch_active and is_traffic_channel) {
+     // It is the test UE. Set a positive DL buffer state if PDSCH is set to "activated".
+     dl_bs_copy.bs = TEST_UE_DL_BUFFER_STATE_UPDATE_SIZE;
+   }
+@@ -635,6 +667,11 @@ mac_test_mode_adapter::adapt_bearers(const std::vector<mac_logical_channel_confi
+ {
+   static test_ue_mac_sdu_tx_builder_adapter dl_adapter;
+ 
++  // Preserve the original signalling bearers when synthetic DRB traffic is enabled.
++  if (test_ue.enable_slice_traffic) {
++    return orig_bearers;
++  }
++
+   auto test_ue_adapted_bearers = orig_bearers;
+   for (auto& bearer : test_ue_adapted_bearers) {
+     if (bearer.lcid != lcid_t::LCID_SRB0) {
+@@ -661,6 +698,46 @@ async_task<mac_ue_create_response> mac_test_mode_adapter::handle_ue_create_reque
+     // Add adapters to the UE config bearers before passing it to MAC.
+     cfg_copy.bearers = adapt_bearers(cfg.bearers);
+ 
++    // Register the synthetic data bearer for slice scheduling.
++    if (test_ue.enable_slice_traffic) {
++      report_fatal_error_if_not(cfg.cell_index < test_slice_members.size() &&
++                                    test_slice_members[cfg.cell_index].has_value(),
++                                "Missing test UE slice configuration");
++
++      report_fatal_error_if_not(cfg_copy.sched_cfg.lc_config_list.has_value(),
++                                "Missing test UE logical channel configuration");
++
++      auto& channels = cfg_copy.sched_cfg.lc_config_list.value();
++
++      const bool mac_drb_exists =
++          std::any_of(cfg_copy.bearers.begin(), cfg_copy.bearers.end(), [](const auto& bearer) {
++            return bearer.lcid == LCID_MIN_DRB;
++          });
++
++      const bool sched_drb_exists =
++          std::any_of(channels.begin(), channels.end(), [](const auto& channel) {
++            return channel.lcid == LCID_MIN_DRB;
++          });
++
++      report_fatal_error_if_not(!mac_drb_exists && !sched_drb_exists,
++                                "Synthetic test UE data bearer LCID already in use");
++
++      // Register the bearer with the MAC.
++      static test_ue_mac_sdu_rx_notifier        ul_adapter;
++      static test_ue_mac_sdu_tx_builder_adapter dl_adapter;
++
++      mac_logical_channel_config bearer{};
++      bearer.lcid      = LCID_MIN_DRB;
++      bearer.ul_bearer = &ul_adapter;
++      bearer.dl_bearer = &dl_adapter;
++      cfg_copy.bearers.push_back(bearer);
++
++      // Register the logical channel with the scheduler.
++      auto channel       = config_helpers::create_default_logical_channel_config(LCID_MIN_DRB);
++      channel.rrm_policy = test_slice_members[cfg.cell_index].value();
++      channels.push_back(channel);
++    }
++
+     // Forward test UE creation request to MAC.
+     return mac_adapted->get_ue_configurator().handle_ue_create_request(cfg_copy);
+   }
+@@ -679,6 +756,50 @@ mac_test_mode_adapter::handle_ue_reconfiguration_request(const mac_ue_reconfigur
+     // Add adapters to the UE config bearers before passing it to MAC.
+     cfg_adapted.bearers_to_addmod = adapt_bearers(cfg.bearers_to_addmod);
+ 
++    // Preserve the synthetic data bearer during test UE reconfiguration.
++    if (test_ue.enable_slice_traffic) {
++      const auto reject = [&cfg]() {
++        return launch_no_op_task(mac_ue_reconfiguration_response{cfg.ue_index, false, std::nullopt});
++      };
++
++      // Prevent removal or replacement of the synthetic MAC bearer.
++      const bool removes_drb =
++          std::find(cfg.bearers_to_rem.begin(), cfg.bearers_to_rem.end(), LCID_MIN_DRB) !=
++          cfg.bearers_to_rem.end();
++
++      const bool modifies_drb =
++          std::any_of(cfg.bearers_to_addmod.begin(), cfg.bearers_to_addmod.end(), [](const auto& bearer) {
++            return bearer.lcid == LCID_MIN_DRB;
++          });
++
++      if (removes_drb or modifies_drb) {
++        return reject();
++      }
++
++      // Only modify requests that supply a replacement logical channel list.
++      if (cfg_adapted.sched_cfg.lc_config_list.has_value()) {
++        auto& channels = cfg_adapted.sched_cfg.lc_config_list.value();
++
++        if (cfg.pcell_index >= test_slice_members.size() or
++            not test_slice_members[cfg.pcell_index].has_value()) {
++          return reject();
++        }
++
++        const bool drb_exists =
++            std::any_of(channels.begin(), channels.end(), [](const auto& channel) {
++              return channel.lcid == LCID_MIN_DRB;
++            });
++
++        if (drb_exists) {
++          return reject();
++        }
++
++        auto channel       = config_helpers::create_default_logical_channel_config(LCID_MIN_DRB);
++        channel.rrm_policy = test_slice_members[cfg.pcell_index].value();
++        channels.push_back(channel);
++      }
++    }
++
+     return mac_adapted->get_ue_configurator().handle_ue_reconfiguration_request(cfg_adapted);
+   }
+ 
+diff --git a/lib/du/du_high/test_mode/mac_test_mode_adapter.h b/lib/du/du_high/test_mode/mac_test_mode_adapter.h
+index a3bce66022..b469376158 100644
+--- a/lib/du/du_high/test_mode/mac_test_mode_adapter.h
++++ b/lib/du/du_high/test_mode/mac_test_mode_adapter.h
+@@ -12,6 +12,8 @@
+ #include "ocudu/mac/mac_cell_manager.h"
+ #include "ocudu/mac/mac_cell_result.h"
+ #include "ocudu/ocudulog/ocudulog.h"
++#include "ocudu/ran/rrm.h"
++#include <optional>
+ 
+ namespace ocudu::odu {
+ 
+@@ -177,6 +179,9 @@ private:
+ 
+   std::unique_ptr<phy_test_mode_adapter> phy_notifier;
+ 
++  /// RRM policy member used for synthetic data bearer traffic in each cell.
++  std::vector<std::optional<rrm_policy_member>> test_slice_members;
++
+   std::vector<std::unique_ptr<mac_test_mode_cell_adapter>> cell_info_handler;
+ };
+ 
+diff --git a/lib/du/du_high/test_mode/mac_test_mode_helpers.cpp b/lib/du/du_high/test_mode/mac_test_mode_helpers.cpp
+index 52ec563475..38927162e4 100644
+--- a/lib/du/du_high/test_mode/mac_test_mode_helpers.cpp
++++ b/lib/du/du_high/test_mode/mac_test_mode_helpers.cpp
+@@ -16,7 +16,11 @@ using namespace ocudu;
+ using namespace odu;
+ 
+ expected<mac_rx_data_indication>
+-odu::create_test_pdu_with_bsr(du_cell_index_t cell_index, slot_point sl_rx, rnti_t test_rnti, harq_id_t harq_id)
++odu::create_test_pdu_with_bsr(du_cell_index_t cell_index,
++                              slot_point      sl_rx,
++                              rnti_t          test_rnti,
++                              harq_id_t       harq_id,
++                              lcg_id_t        lcg_id)
+ {
+   // - 8-bit R/LCID MAC subheader.
+   // - MAC CE with Long BSR.
+@@ -28,7 +32,12 @@ odu::create_test_pdu_with_bsr(du_cell_index_t cell_index, slot_point sl_rx, rnti
+   // |         Buffer Size 1         |  Octet 4
+ 
+   // We pass BSR=254, which according to TS 38.321 is the maximum value for the LBSR size.
+-  auto buf = byte_buffer::create({0x3e, 0x02, 0x01, 254});
++  if (lcg_id > MAX_LCG_ID) {
++    return make_unexpected(default_error_t{});
++  }
++
++  const uint8_t lcg_bitmap = static_cast<uint8_t>(1U << static_cast<unsigned>(lcg_id));
++  auto          buf        = byte_buffer::create({0x3e, 0x02, lcg_bitmap, 254});
+   if (not buf.has_value()) {
+     return make_unexpected(default_error_t{});
+   }
+diff --git a/lib/du/du_high/test_mode/mac_test_mode_helpers.h b/lib/du/du_high/test_mode/mac_test_mode_helpers.h
+index 243bbeb358..e46f17fb0b 100644
+--- a/lib/du/du_high/test_mode/mac_test_mode_helpers.h
++++ b/lib/du/du_high/test_mode/mac_test_mode_helpers.h
+@@ -9,6 +9,7 @@
+ #include "ocudu/mac/mac_cell_control_information_handler.h"
+ #include "ocudu/mac/mac_pdu_handler.h"
+ #include "ocudu/ran/harq_id.h"
++#include "ocudu/scheduler/config/logical_channel_group.h"
+ #include "ocudu/scheduler/scheduler_configurator.h"
+ 
+ namespace ocudu {
+@@ -20,7 +21,11 @@ namespace odu {
+ 
+ /// Create dummy PDU with BSR.
+ expected<mac_rx_data_indication>
+-create_test_pdu_with_bsr(du_cell_index_t cell_index, slot_point sl_rx, rnti_t test_rnti, harq_id_t harq_id);
++create_test_pdu_with_bsr(du_cell_index_t cell_index,
++                         slot_point      sl_rx,
++                         rnti_t          test_rnti,
++                         harq_id_t       harq_id,
++                         lcg_id_t lcg_id = SRB_LCG_ID);
+ 
+ /// Create dummy PDU with rrcSetupComplete.
+ expected<mac_rx_data_indication> create_test_pdu_with_rrc_setup_complete(du_cell_index_t cell_index,
