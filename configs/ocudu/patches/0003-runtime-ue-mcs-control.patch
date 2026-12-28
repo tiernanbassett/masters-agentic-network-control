@@ -1,0 +1,1077 @@
+diff --git a/apps/helpers/metrics/json_generators/du_high/scheduler.cpp b/apps/helpers/metrics/json_generators/du_high/scheduler.cpp
+index d6e27336df..5b99c4223f 100644
+--- a/apps/helpers/metrics/json_generators/du_high/scheduler.cpp
++++ b/apps/helpers/metrics/json_generators/du_high/scheduler.cpp
+@@ -47,6 +47,12 @@ void to_json(nlohmann::json& json, const scheduler_ue_metrics& metrics)
+   if (metrics.max_ul_prbs.has_value()) {
+     json["max_ul_prbs"] = *metrics.max_ul_prbs;
+   }
++  if (metrics.max_dl_mcs.has_value()) {
++    json["max_dl_mcs"] = *metrics.max_dl_mcs;
++  }
++  if (metrics.max_ul_mcs.has_value()) {
++    json["max_ul_mcs"] = *metrics.max_ul_mcs;
++  }
+   json["cqi"]  = (metrics.cqi_stats.get_nof_observations() > 0)
+                      ? static_cast<uint8_t>(std::round(metrics.cqi_stats.get_mean()))
+                      : -1;
+diff --git a/apps/units/flexible_o_du/o_du_high/du_high/commands/du_high_remote_commands.cpp b/apps/units/flexible_o_du/o_du_high/du_high/commands/du_high_remote_commands.cpp
+index 2c14afa9d6..cbb6d12982 100644
+--- a/apps/units/flexible_o_du/o_du_high/du_high/commands/du_high_remote_commands.cpp
++++ b/apps/units/flexible_o_du/o_du_high/du_high/commands/du_high_remote_commands.cpp
+@@ -292,7 +292,10 @@ expected<nlohmann::json, std::string> ue_prb_limits_remote_command::execute(cons
+   }
+ 
+   req.rnti = to_rnti(rnti);
+-
++  // Reject combined PRB and MCS configuration requests.
++  if (json.contains("max_dl_mcs") || json.contains("max_ul_mcs")) {
++    return make_unexpected("PRB and MCS limits must be configured separately");
++  }
+   // Validate the optional downlink PRB limit.
+   auto dl_key = json.find("max_dl_prbs");
+   if (dl_key != json.end()) {
+@@ -324,7 +327,65 @@ expected<nlohmann::json, std::string> ue_prb_limits_remote_command::execute(cons
+ 
+   return make_unexpected("UE PRB configuration procedure failed to be applied by the DU");
+ }
++expected<nlohmann::json, std::string> ue_mcs_limits_remote_command::execute(const nlohmann::json& json)
++{
++  if (!json.is_object()) {
++    return make_unexpected("UE MCS configuration must be a JSON object");
++  }
++
++  odu::du_ue_mcs_config_request req{};
++
++  // Validate the UE identifier.
++  auto rnti_key = json.find("rnti");
++  if (rnti_key == json.end()) {
++    return make_unexpected("'rnti' field is missing and it is mandatory");
++  }
++
++  uint16_t rnti = 0;
++  if (auto res = parse_int_in_range<to_underlying(rnti_t::MIN_CRNTI), to_underlying(rnti_t::MAX_CRNTI)>(
++          rnti, *rnti_key, "rnti");
++      !res) {
++    return make_unexpected(res.error());
++  }
++
++  req.rnti = to_rnti(rnti);
++
++  // Reject combined PRB and MCS configuration requests.
++  if (json.contains("max_dl_prbs") || json.contains("max_ul_prbs")) {
++    return make_unexpected("PRB and MCS limits must be configured separately");
++  }
++
++  // Validate the optional downlink MCS limit.
++  auto dl_key = json.find("max_dl_mcs");
++  if (dl_key != json.end()) {
++    unsigned max_dl_mcs = 0;
++    if (auto res = parse_int_in_range<0, 28>(max_dl_mcs, *dl_key, "max_dl_mcs"); !res) {
++      return make_unexpected(res.error());
++    }
++    req.max_dl_mcs = max_dl_mcs;
++  }
++
++  // Validate the optional uplink MCS limit.
++  auto ul_key = json.find("max_ul_mcs");
++  if (ul_key != json.end()) {
++    unsigned max_ul_mcs = 0;
++    if (auto res = parse_int_in_range<0, 28>(max_ul_mcs, *ul_key, "max_ul_mcs"); !res) {
++      return make_unexpected(res.error());
++    }
++    req.max_ul_mcs = max_ul_mcs;
++  }
++
++  // Require at least one configuration change.
++  if (!req.max_dl_mcs.has_value() && !req.max_ul_mcs.has_value()) {
++    return make_unexpected("At least one of 'max_dl_mcs' or 'max_ul_mcs' must be provided");
++  }
+ 
++  if (configurator.handle_sync_ue_mcs_config(req).success) {
++    return {};
++  }
++
++  return make_unexpected("UE MCS configuration procedure failed to be applied by the DU");
++}
+ /// Parses a NR cell global identifier (PLMN + NCI) from a JSON cell entry.
+ static expected<nr_cell_global_id_t, std::string> parse_cgi(const nlohmann::json& cell)
+ {
+diff --git a/apps/units/flexible_o_du/o_du_high/du_high/commands/du_high_remote_commands.h b/apps/units/flexible_o_du/o_du_high/du_high/commands/du_high_remote_commands.h
+index c36e66ef32..8cc2fbfb5d 100644
+--- a/apps/units/flexible_o_du/o_du_high/du_high/commands/du_high_remote_commands.h
++++ b/apps/units/flexible_o_du/o_du_high/du_high/commands/du_high_remote_commands.h
+@@ -66,7 +66,26 @@ public:
+   // See interface for documentation.
+   expected<nlohmann::json, std::string> execute(const nlohmann::json& json) override;
+ };
++/// Remote command that modifies UE-specific MCS limits.
++class ue_mcs_limits_remote_command : public app_services::remote_command
++{
++  odu::du_configurator& configurator;
++
++public:
++  explicit ue_mcs_limits_remote_command(odu::du_configurator& configurator_) : configurator(configurator_) {}
++
++  // See interface for documentation.
++  std::string_view get_name() const override { return "ue_mcs_limits_set"; }
++
++  // See interface for documentation.
++  std::string_view get_description() const override
++  {
++    return "Modifies UE-specific downlink and uplink MCS limits";
++  }
+ 
++  // See interface for documentation.
++  expected<nlohmann::json, std::string> execute(const nlohmann::json& json) override;
++};
+ /// \brief Remote command that updates SIB contents without a cell restart.
+ ///
+ /// Supported SIBs: SIB2 (cell reselection), SIB3 (intra-frequency neighbors), SIB4 (inter-frequency neighbors).
+diff --git a/apps/units/flexible_o_du/o_du_high/o_du_high_unit_factory.cpp b/apps/units/flexible_o_du/o_du_high/o_du_high_unit_factory.cpp
+index 9632c32898..94818bc968 100644
+--- a/apps/units/flexible_o_du/o_du_high/o_du_high_unit_factory.cpp
++++ b/apps/units/flexible_o_du/o_du_high/o_du_high_unit_factory.cpp
+@@ -262,6 +262,8 @@ o_du_high_unit ocudu::make_o_du_high_unit(const o_du_high_unit_config&  o_du_hig
+       std::make_unique<rrm_policy_ratio_remote_command>(odu_unit.o_du_hi->get_du_high().get_du_configurator()));
+   odu_unit.commands.remote.push_back(
+       std::make_unique<ue_prb_limits_remote_command>(odu_unit.o_du_hi->get_du_high().get_du_configurator()));
++  odu_unit.commands.remote.push_back(
++      std::make_unique<ue_mcs_limits_remote_command>(odu_unit.o_du_hi->get_du_high().get_du_configurator()));
+   odu_unit.commands.remote.push_back(
+       std::make_unique<sib_update_remote_command>(odu_unit.o_du_hi->get_du_high().get_du_configurator()));
+ 
+diff --git a/include/ocudu/du/du_high/du_manager/du_configurator.h b/include/ocudu/du/du_high/du_manager/du_configurator.h
+index a0baca6128..8aa960e09a 100644
+--- a/include/ocudu/du/du_high/du_manager/du_configurator.h
++++ b/include/ocudu/du/du_high/du_manager/du_configurator.h
+@@ -54,7 +54,20 @@ struct du_ue_prb_config_request {
+ struct du_ue_prb_config_response {
+   bool success = false;
+ };
++/// UE-specific MCS limits to be configured during DU operation.
++struct du_ue_mcs_config_request {
++  /// C-RNTI of the UE being reconfigured.
++  rnti_t rnti;
++  /// Maximum downlink MCS. If absent, the existing limit is retained.
++  std::optional<unsigned> max_dl_mcs = std::nullopt;
++  /// Maximum uplink MCS. If absent, the existing limit is retained.
++  std::optional<unsigned> max_ul_mcs = std::nullopt;
++};
+ 
++/// Result of a UE MCS configuration procedure.
++struct du_ue_mcs_config_response {
++  bool success = false;
++};
+ /// Parameters of a cell that need to be configured during the DU cell operation.
+ struct du_cell_param_config_request {
+   du_cell_param_config_request() = default;
+@@ -146,7 +159,8 @@ public:
+ 
+   /// Applies UE-specific PRB grant limits and waits for the configuration procedure to complete.
+   virtual du_ue_prb_config_response handle_sync_ue_prb_config(const du_ue_prb_config_request& req) = 0;
+-
++  /// Applies UE-specific MCS limits and waits for the configuration procedure to complete.
++  virtual du_ue_mcs_config_response handle_sync_ue_mcs_config(const du_ue_mcs_config_request& req) = 0;
+   /// \brief Apply new config updates requested from outside the DU, in a blocking fashion.
+   ///
+   /// The caller will block until the procedure is complete.
+diff --git a/include/ocudu/scheduler/scheduler_configurator.h b/include/ocudu/scheduler/scheduler_configurator.h
+index 1cc41dcfa8..e3712de7eb 100644
+--- a/include/ocudu/scheduler/scheduler_configurator.h
++++ b/include/ocudu/scheduler/scheduler_configurator.h
+@@ -137,6 +137,10 @@ struct sched_ue_config_request {
+   std::optional<unsigned> max_dl_prbs = std::nullopt;
+   /// Maximum uplink PRB grant size. If absent, the existing limit is retained.
+   std::optional<unsigned> max_ul_prbs = std::nullopt;
++  /// Maximum downlink MCS. If absent, the existing limit is retained.
++  std::optional<unsigned> max_dl_mcs = std::nullopt;
++  /// Maximum uplink MCS. If absent, the existing limit is retained.
++  std::optional<unsigned> max_ul_mcs = std::nullopt;
+ };
+ 
+ /// Request to create a new UE in scheduler.
+diff --git a/include/ocudu/scheduler/scheduler_metrics.h b/include/ocudu/scheduler/scheduler_metrics.h
+index 43bb81a52a..cff83541f8 100644
+--- a/include/ocudu/scheduler/scheduler_metrics.h
++++ b/include/ocudu/scheduler/scheduler_metrics.h
+@@ -32,6 +32,10 @@ struct scheduler_ue_metrics {
+   std::optional<unsigned> max_dl_prbs;
+   /// Configured maximum number of PRBs per PUSCH grant for this UE.
+   std::optional<unsigned> max_ul_prbs;
++  /// Configured maximum downlink MCS for this UE.
++  std::optional<unsigned> max_dl_mcs;
++  /// Configured maximum uplink MCS for this UE.
++  std::optional<unsigned> max_ul_mcs;
+   /// Average MCS index used for DL grants.
+   sch_mcs_index dl_mcs;
+   /// Number of RBs used for PDSCH.
+diff --git a/lib/du/du_high/du_manager/du_manager_impl.cpp b/lib/du/du_high/du_manager/du_manager_impl.cpp
+index 8dade32ed1..d28c77793a 100644
+--- a/lib/du/du_high/du_manager/du_manager_impl.cpp
++++ b/lib/du/du_high/du_manager/du_manager_impl.cpp
+@@ -13,6 +13,7 @@
+ #include "procedures/du_mac_ntn_param_update_procedure.h"
+ #include "procedures/du_param_config_procedure.h"
+ #include "procedures/du_pws_broadcast_procedure.h"
++#include "procedures/du_ue_mcs_configuration_procedure.h"
+ #include "procedures/du_ue_prb_configuration_procedure.h"
+ #include "procedures/du_ue_reset_procedure.h"
+ #include "procedures/du_ue_ric_configuration_procedure.h"
+@@ -192,7 +193,34 @@ du_manager_impl::handle_sync_ue_prb_config(const du_ue_prb_config_request& req)
+   ev.wait();
+   return resp;
+ }
++du_ue_mcs_config_response
++du_manager_impl::handle_sync_ue_mcs_config(const du_ue_mcs_config_request& req)
++{
++  sync_event                ev;
++  du_ue_mcs_config_response resp{};
++
++  // Move to the DU manager execution context.
++  execute_until_success(
++      params.services.du_mng_exec, params.services.timers, [this, req, &resp, tk = ev.get_token()]() mutable {
++        // Keep the event token alive until the configuration procedure completes.
++        bool scheduled = main_ctrl_loop.schedule(
++            launch_async([this, req, &resp, tk = std::move(tk)](coro_context<async_task<void>>& ctx) {
++              CORO_BEGIN(ctx);
++
++              CORO_AWAIT_VALUE(resp, launch_async<du_ue_mcs_configuration_procedure>(req, ue_mng, params));
+ 
++              CORO_RETURN();
++            }));
++
++        if (!scheduled) {
++          logger.warning("Failed to schedule UE MCS configuration procedure");
++        }
++      });
++
++  // Wait for the configuration procedure to complete or the task to be rejected.
++  ev.wait();
++  return resp;
++}
+ async_task<du_param_config_response> du_manager_impl::handle_operator_config(const du_param_config_request& req,
+                                                                              task_executor& continuation_exec)
+ {
+diff --git a/lib/du/du_high/du_manager/du_manager_impl.h b/lib/du/du_high/du_manager/du_manager_impl.h
+index 2c745626e3..3d4a319674 100644
+--- a/lib/du/du_high/du_manager/du_manager_impl.h
++++ b/lib/du/du_high/du_manager/du_manager_impl.h
+@@ -76,7 +76,7 @@ public:
+   async_task<du_mac_sched_control_config_response>
+   configure_ue_mac_scheduler(const du_mac_sched_control_config& reconf) override;
+   du_ue_prb_config_response handle_sync_ue_prb_config(const du_ue_prb_config_request& req) override;
+-
++  du_ue_mcs_config_response handle_sync_ue_mcs_config(const du_ue_mcs_config_request& req) override;
+   du_param_config_response             handle_sync_operator_config(const du_param_config_request& req) override;
+   async_task<du_param_config_response> handle_operator_config(const du_param_config_request& req,
+                                                               task_executor& continuation_exec) override;
+diff --git a/lib/du/du_high/du_manager/procedures/CMakeLists.txt b/lib/du/du_high/du_manager/procedures/CMakeLists.txt
+index abee4c7bcf..4fd21de8ca 100644
+--- a/lib/du/du_high/du_manager/procedures/CMakeLists.txt
++++ b/lib/du/du_high/du_manager/procedures/CMakeLists.txt
+@@ -8,6 +8,7 @@ set(SOURCES
+         du_cell_stop_procedure.cpp
+         du_ue_ric_configuration_procedure.cpp
+         du_ue_prb_configuration_procedure.cpp
++        du_ue_mcs_configuration_procedure.cpp
+         du_param_config_procedure.cpp
+         du_mac_ntn_param_update_procedure.cpp
+         du_pws_broadcast_procedure.cpp
+diff --git a/lib/du/du_high/du_manager/procedures/du_ue_mcs_configuration_procedure.cpp b/lib/du/du_high/du_manager/procedures/du_ue_mcs_configuration_procedure.cpp
+new file mode 100644
+index 0000000000..70335e7013
+--- /dev/null
++++ b/lib/du/du_high/du_manager/procedures/du_ue_mcs_configuration_procedure.cpp
+@@ -0,0 +1,92 @@
++// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
++
++#include "du_ue_mcs_configuration_procedure.h"
++#include "ocudu/du/du_high/du_manager/du_manager_params.h"
++#include "ocudu/support/async/execute_on_blocking.h"
++
++using namespace ocudu;
++using namespace odu;
++
++du_ue_mcs_configuration_procedure::du_ue_mcs_configuration_procedure(
++    const du_ue_mcs_config_request& request_,
++    du_ue_manager_repository&       ue_mng_,
++    const du_manager_params&        du_params_) :
++  request(request_), ue_mng(ue_mng_), du_params(du_params_)
++{
++}
++
++void du_ue_mcs_configuration_procedure::operator()(
++    coro_context<async_task<du_ue_mcs_config_response>>& ctx)
++{
++  CORO_BEGIN(ctx);
++
++  // Move to the DU manager execution context.
++  CORO_AWAIT(execute_on_blocking(du_params.services.du_mng_exec, du_params.services.timers));
++
++  // Execute the configuration within the UE task loop.
++  CORO_AWAIT(dispatch_ue_config_task());
++
++  CORO_RETURN(ue_config_completed.get());
++}
++
++manual_event<du_ue_mcs_config_response>& du_ue_mcs_configuration_procedure::dispatch_ue_config_task()
++{
++  // Reject requests without an MCS limit.
++  if (!request.max_dl_mcs.has_value() && !request.max_ul_mcs.has_value()) {
++    ue_config_completed.set(du_ue_mcs_config_response{false});
++    return ue_config_completed;
++  }
++
++  du_ue* ue = ue_mng.find_rnti(request.rnti);
++  if (ue == nullptr) {
++    ue_config_completed.set(du_ue_mcs_config_response{false});
++    return ue_config_completed;
++  }
++
++  const du_ue_index_t ue_index = ue->ue_index;
++
++  bool scheduled = ue_mng.schedule_async_task(
++      ue_index,
++      launch_async([this, ue_index, current_ue = static_cast<du_ue*>(nullptr)](
++                       coro_context<async_task<void>>& ctx) mutable {
++        CORO_BEGIN(ctx);
++
++        // Verify that the UE still matches the requested RNTI after queueing.
++        current_ue = ue_mng.find_ue(ue_index);
++        if (current_ue == nullptr || current_ue->rnti != request.rnti) {
++          ue_config_completed.set(du_ue_mcs_config_response{false});
++          CORO_EARLY_RETURN();
++        }
++
++        CORO_AWAIT_VALUE(const mac_ue_reconfiguration_response result, handle_mac_config(*current_ue));
++
++        if (result.result) {
++          du_params.mac.mgr.get_ue_configurator().handle_ue_config_applied(result.ue_index);
++        }
++
++        ue_config_completed.set(du_ue_mcs_config_response{result.result});
++        CORO_RETURN();
++      }));
++
++  // Signal failure if the UE task queue rejected the request.
++  if (!scheduled) {
++    ue_config_completed.set(du_ue_mcs_config_response{false});
++  }
++
++  return ue_config_completed;
++}
++
++async_task<mac_ue_reconfiguration_response>
++du_ue_mcs_configuration_procedure::handle_mac_config(const du_ue& ue)
++{
++  mac_ue_reconfiguration_request mac_request{};
++
++  mac_request.ue_index              = ue.ue_index;
++  mac_request.crnti                 = ue.rnti;
++  mac_request.pcell_index           = ue.pcell_index;
++  mac_request.sched_cfg.cause       = sched_ue_config_request::causes::not_rrc_proc;
++  mac_request.sched_cfg.max_dl_mcs = request.max_dl_mcs;
++  mac_request.sched_cfg.max_ul_mcs = request.max_ul_mcs;
++
++  return du_params.mac.mgr.get_ue_configurator().handle_ue_reconfiguration_request(mac_request);
++}
+diff --git a/lib/du/du_high/du_manager/procedures/du_ue_mcs_configuration_procedure.h b/lib/du/du_high/du_manager/procedures/du_ue_mcs_configuration_procedure.h
+new file mode 100644
+index 0000000000..de75443fa1
+--- /dev/null
++++ b/lib/du/du_high/du_manager/procedures/du_ue_mcs_configuration_procedure.h
+@@ -0,0 +1,40 @@
++// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
++
++#pragma once
++
++#include "../du_ue/du_ue_manager_repository.h"
++#include "ocudu/du/du_high/du_manager/du_configurator.h"
++#include "ocudu/mac/mac_ue_configurator.h"
++#include "ocudu/support/async/manual_event.h"
++
++namespace ocudu {
++namespace odu {
++
++/// Procedure for updating UE-specific MCS limits during DU operation.
++class du_ue_mcs_configuration_procedure
++{
++public:
++  du_ue_mcs_configuration_procedure(const du_ue_mcs_config_request& request_,
++                                   du_ue_manager_repository&       ue_mng_,
++                                   const du_manager_params&        du_params_);
++
++  void operator()(coro_context<async_task<du_ue_mcs_config_response>>& ctx);
++
++  const char* name() const { return "UE MCS configuration"; }
++
++private:
++  /// Dispatches the MCS configuration request to the UE task loop.
++  manual_event<du_ue_mcs_config_response>& dispatch_ue_config_task();
++
++  /// Submits the requested MCS limits to the MAC.
++  async_task<mac_ue_reconfiguration_response> handle_mac_config(const du_ue& ue);
++
++  const du_ue_mcs_config_request request;
++  du_ue_manager_repository&       ue_mng;
++  const du_manager_params&        du_params;
++
++  manual_event<du_ue_mcs_config_response> ue_config_completed;
++};
++
++} // namespace odu
++} // namespace ocudu
+diff --git a/lib/mac/mac_ctrl/mac_controller.cpp b/lib/mac/mac_ctrl/mac_controller.cpp
+index dd94f36047..cf3bd22562 100644
+--- a/lib/mac/mac_ctrl/mac_controller.cpp
++++ b/lib/mac/mac_ctrl/mac_controller.cpp
+@@ -117,17 +117,21 @@ mac_controller::handle_ue_reconfiguration_request(const mac_ue_reconfiguration_r
+   const bool            had_cs_rnti = ue_ctx->cs_rnti != rnti_t::INVALID_RNTI;
+   std::optional<rnti_t> cs_rnti     = {};
+ 
+-  // Preserve the existing configured grant when updating only PRB limits.
+-  if (msg.sched_cfg.max_dl_prbs.has_value() || msg.sched_cfg.max_ul_prbs.has_value()) {
++  // Preserve the existing configured grant when updating PRB or MCS limits.
++  const bool has_prb_limits = msg.sched_cfg.max_dl_prbs.has_value() || msg.sched_cfg.max_ul_prbs.has_value();
++  const bool has_mcs_limits = msg.sched_cfg.max_dl_mcs.has_value() || msg.sched_cfg.max_ul_mcs.has_value();
++
++  if (has_prb_limits || has_mcs_limits) {
+     if (had_cs_rnti) {
+       cs_rnti = ue_ctx->cs_rnti;
+     }
+ 
+     // Reject mixed requests before modifying MAC resources.
+-    if (msg.cs_rnti_requested || msg.assigned_cs_rnti.has_value() ||
++    if ((has_prb_limits && has_mcs_limits) ||
++        msg.cs_rnti_requested || msg.assigned_cs_rnti.has_value() ||
+         !msg.bearers_to_addmod.empty() || !msg.bearers_to_rem.empty() ||
+         msg.mac_cell_group_cfg.has_value() || msg.phy_cell_group_cfg.has_value()) {
+-      logger.warning("ue={}: Discarding PRB update combined with other MAC configuration changes.",
++      logger.warning("ue={}: Discarding UE limit update combined with other configuration changes.",
+                      msg.ue_index);
+ 
+       return launch_async([resp = mac_ue_reconfiguration_response{msg.ue_index, false, cs_rnti}](
+diff --git a/lib/scheduler/cell_event_manager.cpp b/lib/scheduler/cell_event_manager.cpp
+index e01c790b5d..c0c76deb18 100644
+--- a/lib/scheduler/cell_event_manager.cpp
++++ b/lib/scheduler/cell_event_manager.cpp
+@@ -558,12 +558,14 @@ void cell_event_manager::handle_ue_creation(ue_config_update_event ev)
+     const auto&         rrm_cfg     = ev.next_config().pcell_cfg().rrm_cfg();
+     const unsigned      max_dl_prbs = rrm_cfg.pdsch_grant_size_limits.stop();
+     const unsigned      max_ul_prbs = rrm_cfg.pusch_grant_size_limits.stop();
+-
++    const unsigned      max_dl_mcs  = ev.next_config().pcell_cfg().get_max_dl_mcs();
++    const unsigned      max_ul_mcs  = ev.next_config().pcell_cfg().get_max_ul_mcs();
+     if (ue_ev_handler.handle_ue_creation(std::move(ev))) {
+       // Trace/log event.
+       ev_logger.enqueue(scheduler_event_logger::ue_creation_event{ue_index, crnti, cell_cfg.cell_index});
+       metrics.handle_ue_creation(ue_index, crnti, pci);
+       metrics.set_ue_prb_limits(ue_index, max_dl_prbs, max_ul_prbs);
++      metrics.set_ue_mcs_limits(ue_index, max_dl_mcs, max_ul_mcs);
+     }
+   });
+ }
+@@ -576,12 +578,14 @@ void cell_event_manager::handle_ue_reconfiguration(ue_config_update_event ev)
+     const auto&         rrm_cfg     = ev.next_config().pcell_cfg().rrm_cfg();
+     const unsigned      max_dl_prbs = rrm_cfg.pdsch_grant_size_limits.stop();
+     const unsigned      max_ul_prbs = rrm_cfg.pusch_grant_size_limits.stop();
+-
++    const unsigned      max_dl_mcs  = ev.next_config().pcell_cfg().get_max_dl_mcs();
++    const unsigned      max_ul_mcs  = ev.next_config().pcell_cfg().get_max_ul_mcs();
+     if (ue_ev_handler.handle_ue_reconfiguration(std::move(ev))) {
+       // Trace/log event.
+       ev_logger.enqueue(scheduler_event_logger::ue_reconf_event{ue_index, crnti});
+       metrics.handle_ue_reconfiguration(ue_index);
+       metrics.set_ue_prb_limits(ue_index, max_dl_prbs, max_ul_prbs);
++      metrics.set_ue_mcs_limits(ue_index, max_dl_mcs, max_ul_mcs);
+     }
+   });
+ }
+diff --git a/lib/scheduler/config/sched_config_manager.cpp b/lib/scheduler/config/sched_config_manager.cpp
+index 5b067d932b..e571f913a1 100644
+--- a/lib/scheduler/config/sched_config_manager.cpp
++++ b/lib/scheduler/config/sched_config_manager.cpp
+@@ -246,22 +246,31 @@ ue_config_update_event sched_config_manager::update_ue(const sched_ue_reconfigur
+   // Make a copy of the current UE dedicated config.
+   auto next_ded_cfg = std::make_unique<ue_configuration>(current_ue_cfg);
+ 
+-  // Apply PRB-only updates without changing unrelated UE configuration.
++  // Apply PRB or MCS limits without changing unrelated UE configuration.
+   const auto& cfg = cfg_req.cfg;
+-  if (cfg.max_dl_prbs.has_value() || cfg.max_ul_prbs.has_value()) {
+-    if (cfg.cause != sched_ue_config_request::causes::not_rrc_proc ||
++  const bool has_prb_limits = cfg.max_dl_prbs.has_value() || cfg.max_ul_prbs.has_value();
++  const bool has_mcs_limits = cfg.max_dl_mcs.has_value() || cfg.max_ul_mcs.has_value();
++
++  if (has_prb_limits || has_mcs_limits) {
++    if ((has_prb_limits && has_mcs_limits) ||
++        cfg.cause != sched_ue_config_request::causes::not_rrc_proc ||
+         cfg.cells.has_value() || cfg.lc_config_list.has_value() ||
+         cfg.res_alloc_cfg.has_value() || cfg.drx_cfg.has_value() ||
+         cfg.meas_gap_cfg.has_value() || cfg.ue_specific_koffset_supported ||
+         cfg_req.cs_rnti.has_value()) {
+-      logger.error("ue={}: Discarding PRB update combined with other configuration changes.", cfg_req.ue_index);
++      logger.error("ue={}: Discarding UE limit update combined with other configuration changes.", cfg_req.ue_index);
+       return ue_config_update_event{cfg_req.ue_index, *this};
+     }
+ 
+-    if (!next_ded_cfg->try_update_prb_limits(cfg.max_dl_prbs, cfg.max_ul_prbs)) {
++    if (has_prb_limits && !next_ded_cfg->try_update_prb_limits(cfg.max_dl_prbs, cfg.max_ul_prbs)) {
+       logger.error("ue={}: Discarding invalid UE PRB limits.", cfg_req.ue_index);
+       return ue_config_update_event{cfg_req.ue_index, *this};
+     }
++
++    if (has_mcs_limits && !next_ded_cfg->try_update_mcs_limits(cfg.max_dl_mcs, cfg.max_ul_mcs)) {
++      logger.error("ue={}: Discarding invalid UE MCS limits.", cfg_req.ue_index);
++      return ue_config_update_event{cfg_req.ue_index, *this};
++    }
+   } else {
+     // Apply the delta config.
+     next_ded_cfg->update(added_cells, group_cfg_pool[group_idx]->reconf_ue(cfg_req));
+diff --git a/lib/scheduler/config/ue_configuration.cpp b/lib/scheduler/config/ue_configuration.cpp
+index 4a638cd875..693e7e3ed3 100644
+--- a/lib/scheduler/config/ue_configuration.cpp
++++ b/lib/scheduler/config/ue_configuration.cpp
+@@ -640,7 +640,9 @@ ue_cell_configuration::ue_cell_configuration(const ue_cell_configuration& other)
+   crnti(other.crnti),
+   cell_cfg_common(other.cell_cfg_common),
+   multi_cells_configured(other.multi_cells_configured),
+-  nof_dl_ports(other.nof_dl_ports)
++  nof_dl_ports(other.nof_dl_ports),
++  max_dl_mcs(other.max_dl_mcs),
++  max_ul_mcs(other.max_ul_mcs)
+ {
+   // Preserve resource allocation settings across UE configuration updates.
+   set_rrm_config(other.rrm_cfg());
+@@ -876,6 +878,44 @@ bool ue_configuration::try_update_prb_limits(std::optional<unsigned> max_dl_prbs
+   return true;
+ }
+ 
++bool ue_configuration::try_update_mcs_limits(std::optional<unsigned> max_dl_mcs,
++                                            std::optional<unsigned> max_ul_mcs)
++{
++  if ((!max_dl_mcs.has_value() && !max_ul_mcs.has_value()) || nof_cells() == 0) {
++    return false;
++  }
++
++  // Validate all requested limits before modifying any cell.
++  for (const auto& cell_index : ue_cell_to_du_cell_index) {
++    const auto& cfg = du_cells[cell_index]->cell_cfg_common.expert_cfg.ue;
++
++    if (max_dl_mcs.has_value() &&
++        (*max_dl_mcs < cfg.dl_mcs.start().value() || *max_dl_mcs > 28)) {
++      return false;
++    }
++
++    if (max_ul_mcs.has_value() &&
++        (*max_ul_mcs < cfg.ul_mcs.start().value() || *max_ul_mcs > 28)) {
++      return false;
++    }
++  }
++
++  // Preserve unspecified MCS limits and existing resource allocation settings.
++  for (const auto& cell_index : ue_cell_to_du_cell_index) {
++    auto& cell = *du_cells[cell_index];
++
++    if (max_dl_mcs.has_value()) {
++      cell.set_max_dl_mcs(*max_dl_mcs);
++    }
++
++    if (max_ul_mcs.has_value()) {
++      cell.set_max_ul_mcs(*max_ul_mcs);
++    }
++  }
++
++  return true;
++}
++
+ bool ue_configuration::is_ue_cfg_complete() const
+ {
+   // [Implementation-defined] UE with only SRB0 configured is considered to not have complete UE configuration yet.
+diff --git a/lib/scheduler/config/ue_configuration.h b/lib/scheduler/config/ue_configuration.h
+index 0cb416a2d1..46b33f1349 100644
+--- a/lib/scheduler/config/ue_configuration.h
++++ b/lib/scheduler/config/ue_configuration.h
+@@ -136,6 +136,17 @@ public:
+ 
+   /// Retrieve the parameters relative to the RRM of a UE in the scheduler.
+   const sched_ue_resource_alloc_config& rrm_cfg() const { return ue_res_alloc_cfg; }
++  /// Returns the maximum downlink MCS configured for the UE.
++  unsigned get_max_dl_mcs() const { return max_dl_mcs; }
++
++  /// Returns the maximum uplink MCS configured for the UE.
++  unsigned get_max_ul_mcs() const { return max_ul_mcs; }
++
++  /// Sets the maximum downlink MCS configured for the UE.
++  void set_max_dl_mcs(unsigned value) { max_dl_mcs = value; }
++
++  /// Sets the maximum uplink MCS configured for the UE.
++  void set_max_ul_mcs(unsigned value) { max_ul_mcs = value; }
+ 
+   const std::optional<drx_config>& get_drx_cfg() const { return drx_cfg; }
+ 
+@@ -257,6 +268,12 @@ private:
+ 
+   // Parameters relative to the RRM of a UE.
+   sched_ue_resource_alloc_config ue_res_alloc_cfg;
++
++  /// Maximum downlink MCS for the UE.
++  unsigned max_dl_mcs = 28;
++
++  /// Maximum uplink MCS for the UE.
++  unsigned max_ul_mcs = 28;
+ };
+ 
+ /// Structure that holds all the information related with the configuration of a UE in the scheduler.
+@@ -319,7 +336,8 @@ public:
+   /// Updates the UE PRB grant limits while preserving unspecified limits and other resource allocation settings.
+   /// Returns false if either requested limit is invalid.
+   bool try_update_prb_limits(std::optional<unsigned> max_dl_prbs, std::optional<unsigned> max_ul_prbs);
+-
++  /// Updates the requested UE MCS limits if all supplied values are valid.
++  bool try_update_mcs_limits(std::optional<unsigned> max_dl_mcs, std::optional<unsigned> max_ul_mcs);
+   /// Returns whether UE configuration is considered complete or not for scheduling the UE as a non-fallback UE.
+   /// \remark UE can be scheduled in fallback scheduler even if UE does not have a complete configuration.
+   bool is_ue_cfg_complete() const;
+diff --git a/lib/scheduler/logging/cell_metrics_handler.cpp b/lib/scheduler/logging/cell_metrics_handler.cpp
+index 80582ad97f..8b56ea5619 100644
+--- a/lib/scheduler/logging/cell_metrics_handler.cpp
++++ b/lib/scheduler/logging/cell_metrics_handler.cpp
+@@ -102,7 +102,18 @@ void cell_metrics_handler::handle_ue_reconfiguration(du_ue_index_t ue_index)
+     data.filtered_events_counter++;
+   }
+ }
++void cell_metrics_handler::set_ue_mcs_limits(du_ue_index_t ue_index,
++                                            unsigned      max_dl_mcs,
++                                            unsigned      max_ul_mcs)
++{
++  if (not enabled() or not ues.contains(ue_index)) {
++    return;
++  }
+ 
++  auto& ue      = ues[ue_index];
++  ue.max_dl_mcs = max_dl_mcs;
++  ue.max_ul_mcs = max_ul_mcs;
++}
+ void cell_metrics_handler::set_ue_prb_limits(du_ue_index_t ue_index,
+                                             unsigned      max_dl_prbs,
+                                             unsigned      max_ul_prbs)
+@@ -694,6 +705,8 @@ cell_metrics_handler::ue_metric_context::compute_report(std::chrono::microsecond
+   ret.rnti                = rnti;
+   ret.max_dl_prbs         = max_dl_prbs;
+   ret.max_ul_prbs         = max_ul_prbs;
++  ret.max_dl_mcs          = max_dl_mcs;
++  ret.max_ul_mcs          = max_ul_mcs;
+   ret.cqi_stats           = data.cqi;
+   ret.dl_ri_stats         = data.dl_ri;
+   uint8_t mcs             = data.nof_dl_cws > 0 ? std::round(static_cast<float>(data.dl_mcs) / data.nof_dl_cws) : 0;
+diff --git a/lib/scheduler/logging/cell_metrics_handler.h b/lib/scheduler/logging/cell_metrics_handler.h
+index dc92ecddfd..e5c8b47d58 100644
+--- a/lib/scheduler/logging/cell_metrics_handler.h
++++ b/lib/scheduler/logging/cell_metrics_handler.h
+@@ -102,6 +102,8 @@ class cell_metrics_handler final : public sched_metrics_ue_configurator
+     rnti_t        rnti;
+     std::optional<unsigned> max_dl_prbs;
+     std::optional<unsigned> max_ul_prbs;
++    std::optional<unsigned> max_dl_mcs;
++    std::optional<unsigned> max_ul_mcs;
+     /// Set when the UE has been removed. The context is kept until the next periodic report so that metrics accumulated
+     /// since the last report (e.g. CRC KOs) are reported instead of discarded, and is erased right after.
+     bool               pending_removal = false;
+@@ -217,7 +219,8 @@ public:
+ 
+   /// Updates the configured PRB grant limits reported for a UE.
+   void set_ue_prb_limits(du_ue_index_t ue_index, unsigned max_dl_prbs, unsigned max_ul_prbs);
+-
++  /// Updates the configured MCS limits reported for a UE.
++  void set_ue_mcs_limits(du_ue_index_t ue_index, unsigned max_dl_mcs, unsigned max_ul_mcs);
+   /// \brief Register removal of a UE.
+   void handle_ue_deletion(du_ue_index_t ue_index) override;
+ 
+diff --git a/lib/scheduler/ue_context/ue_cell.cpp b/lib/scheduler/ue_context/ue_cell.cpp
+index 2aaa965483..4ac998d320 100644
+--- a/lib/scheduler/ue_context/ue_cell.cpp
++++ b/lib/scheduler/ue_context/ue_cell.cpp
+@@ -58,6 +58,7 @@ ue_cell::ue_cell(du_ue_index_t                ue_index_,
+   logger(logger_)
+ {
+   components.channel_state->set_max_dl_layers(get_max_pdsch_layers(ue_cell_cfg_));
++  components.ue_mcs_calculator->reconfigure(ue_cell_cfg_);
+ }
+ 
+ void ue_cell::deactivate()
+@@ -94,6 +95,7 @@ void ue_cell::handle_reconfiguration_request(const ue_cell_configuration& ue_cel
+   }
+ 
+   get_pusch_power_controller().reconfigure(ue_cell_cfg);
++  components.ue_mcs_calculator->reconfigure(ue_cell_cfg);
+ 
+   components.channel_state->set_max_dl_layers(get_max_pdsch_layers(ue_cell_cfg));
+ }
+diff --git a/lib/scheduler/ue_context/ue_link_adaptation_controller.cpp b/lib/scheduler/ue_context/ue_link_adaptation_controller.cpp
+index 7630b22924..1890f3aed4 100644
+--- a/lib/scheduler/ue_context/ue_link_adaptation_controller.cpp
++++ b/lib/scheduler/ue_context/ue_link_adaptation_controller.cpp
+@@ -31,6 +31,12 @@ ue_link_adaptation_controller::ue_link_adaptation_controller(const cell_configur
+   update_ul_mcs_lims(pusch_mcs_table::qam64, cell_cfg.use_msg3_transform_precoder());
+ }
+ 
++void ue_link_adaptation_controller::reconfigure(const ue_cell_configuration& ue_cell_cfg)
++{
++  max_dl_mcs = sch_mcs_index{static_cast<uint8_t>(ue_cell_cfg.get_max_dl_mcs())};
++  max_ul_mcs = sch_mcs_index{static_cast<uint8_t>(ue_cell_cfg.get_max_ul_mcs())};
++}
++
+ void ue_link_adaptation_controller::handle_dl_ack_info(bool                         ack_value,
+                                                        sch_mcs_index                used_mcs,
+                                                        pdsch_mcs_table              mcs_table,
+@@ -49,8 +55,11 @@ void ue_link_adaptation_controller::handle_dl_ack_info(bool
+   // Update the MCS boundaries based on the chosen MCS table.
+   update_dl_mcs_lims(mcs_table);
+ 
+-  // Finally, run OLLA algorithm.
+-  dl_olla->update(ack_value, used_mcs, dl_mcs_lims);
++  // Prevents OLLA offset increases at the UE-specific MCS limit.
++  const interval<sch_mcs_index, true> effective_lims{
++      dl_mcs_lims.start(), std::min(dl_mcs_lims.stop(), max_dl_mcs)};
++
++  dl_olla->update(ack_value, used_mcs, effective_lims);
+ }
+ 
+ void ue_link_adaptation_controller::handle_ul_crc_info(bool                         crc,
+@@ -78,8 +87,11 @@ void ue_link_adaptation_controller::handle_ul_crc_info(bool
+   // Update the MCS boundaries based on the chosen MCS table.
+   update_ul_mcs_lims(mcs_table, cell_cfg.use_msg3_transform_precoder());
+ 
+-  // Finally, run OLLA algorithm.
+-  ul_olla->update(crc, used_mcs, ul_mcs_lims);
++  // Prevents OLLA offset increases at the UE-specific MCS limit.
++  const interval<sch_mcs_index, true> effective_lims{
++      ul_mcs_lims.start(), std::min(ul_mcs_lims.stop(), max_ul_mcs)};
++
++  ul_olla->update(crc, used_mcs, effective_lims);
+ }
+ 
+ float ue_link_adaptation_controller::get_effective_cqi() const
+@@ -125,8 +137,9 @@ std::optional<sch_mcs_index> ue_link_adaptation_controller::calculate_dl_mcs(pds
+   const float   mcs_ub = static_cast<float>(map_cqi_to_mcs(static_cast<unsigned>(cqi_ub), mcs_table).value().value());
+   sch_mcs_index mcs{static_cast<uint8_t>(std::floor(mcs_lb * (1 - coeff) + mcs_ub * coeff))};
+ 
+-  // Ensures that the MCS is within the configured range.
+-  mcs = std::min(std::max(mcs, cell_cfg.expert_cfg.ue.dl_mcs.start()), cell_cfg.expert_cfg.ue.dl_mcs.stop());
++  // Applies both the cell and UE-specific MCS limits.
++  const auto max_mcs = std::min(cell_cfg.expert_cfg.ue.dl_mcs.stop(), max_dl_mcs);
++  mcs = std::min(std::max(mcs, cell_cfg.expert_cfg.ue.dl_mcs.start()), max_mcs);
+   return mcs;
+ }
+ 
+@@ -138,9 +151,10 @@ sch_mcs_index ue_link_adaptation_controller::calculate_ul_mcs(pusch_mcs_table mc
+     return cell_cfg.expert_cfg.ue.ul_mcs.start();
+   }
+ 
+-  // Derive MCS using the combination of estimated UL SNR + outer loop link adaptation.
+   sch_mcs_index mcs = map_snr_to_mcs_ul(get_effective_snr(), mcs_table, use_transform_precoder);
+-  mcs               = std::min(std::max(mcs, ul_mcs_lims.start()), ul_mcs_lims.stop());
++  // Applies both the existing and UE-specific MCS limits.
++  const auto max_mcs = std::min(ul_mcs_lims.stop(), max_ul_mcs);
++  mcs = std::min(std::max(mcs, ul_mcs_lims.start()), max_mcs);
+ 
+   return mcs;
+ }
+diff --git a/lib/scheduler/ue_context/ue_link_adaptation_controller.h b/lib/scheduler/ue_context/ue_link_adaptation_controller.h
+index 1c125a05a5..72fa83587b 100644
+--- a/lib/scheduler/ue_context/ue_link_adaptation_controller.h
++++ b/lib/scheduler/ue_context/ue_link_adaptation_controller.h
+@@ -19,7 +19,8 @@ class ue_link_adaptation_controller
+ {
+ public:
+   ue_link_adaptation_controller(const cell_configuration& cell_cfg_, const ue_channel_state_manager& ue_channel_state);
+-
++  /// Updates the UE-specific MCS limits.
++  void reconfigure(const ue_cell_configuration& ue_cell_cfg);
+   /// \brief Update DL link quality with the latest DL HARQ feedback.
+   void handle_dl_ack_info(bool                         ack,
+                           sch_mcs_index                used_mcs,
+@@ -83,6 +84,11 @@ private:
+   const cell_configuration&       cell_cfg;
+   const ue_channel_state_manager& ue_ch_st;
+ 
++  /// Maximum downlink MCS configured for the UE.
++  sch_mcs_index max_dl_mcs{28};
++
++  /// Maximum uplink MCS configured for the UE.
++  sch_mcs_index max_ul_mcs{28};
+   // Limits for the MCS selection.
+   pdsch_mcs_table               last_dl_mcs_table;
+   interval<sch_mcs_index, true> dl_mcs_lims;
+diff --git a/tests/unittests/apps/units/flexible_du/du_high/du_high_remote_commands_test.cpp b/tests/unittests/apps/units/flexible_du/du_high/du_high_remote_commands_test.cpp
+index 972894c49b..a64dce194a 100644
+--- a/tests/unittests/apps/units/flexible_du/du_high/du_high_remote_commands_test.cpp
++++ b/tests/unittests/apps/units/flexible_du/du_high/du_high_remote_commands_test.cpp
+@@ -39,6 +39,13 @@ public:
+     last_prb_req = req;
+     return odu::du_ue_prb_config_response{next_response_success};
+   }
++  std::optional<odu::du_ue_mcs_config_request> last_mcs_req;
++
++  odu::du_ue_mcs_config_response handle_sync_ue_mcs_config(const odu::du_ue_mcs_config_request& req) override
++  {
++    last_mcs_req = req;
++    return odu::du_ue_mcs_config_response{next_response_success};
++  }
+   odu::du_param_config_response handle_sync_operator_config(const odu::du_param_config_request& req) override
+   {
+     last_req = req;
+@@ -1338,3 +1345,204 @@ TEST(ue_prb_limits_set_remote_command, propagates_du_configuration_failure)
+   EXPECT_EQ(mock.last_prb_req->max_dl_prbs, 25u);
+   EXPECT_NE(res.error().find("DU"), std::string::npos);
+ }
++
++// --- ue_mcs_limits_set: valid configuration requests ---
++
++TEST(ue_mcs_limits_set_remote_command, accepts_downlink_only)
++{
++  capturing_du_configurator    mock;
++  ue_mcs_limits_remote_command cmd{mock};
++
++  auto res = cmd.execute({{"rnti", 68}, {"max_dl_mcs", 18}});
++
++  ASSERT_TRUE(res.has_value());
++  ASSERT_TRUE(mock.last_mcs_req.has_value());
++  EXPECT_EQ(mock.last_mcs_req->rnti, to_rnti(68));
++  EXPECT_EQ(mock.last_mcs_req->max_dl_mcs, 18u);
++  EXPECT_FALSE(mock.last_mcs_req->max_ul_mcs.has_value());
++}
++
++TEST(ue_mcs_limits_set_remote_command, accepts_uplink_only)
++{
++  capturing_du_configurator    mock;
++  ue_mcs_limits_remote_command cmd{mock};
++
++  auto res = cmd.execute({{"rnti", 68}, {"max_ul_mcs", 15}});
++
++  ASSERT_TRUE(res.has_value());
++  ASSERT_TRUE(mock.last_mcs_req.has_value());
++  EXPECT_EQ(mock.last_mcs_req->rnti, to_rnti(68));
++  EXPECT_FALSE(mock.last_mcs_req->max_dl_mcs.has_value());
++  EXPECT_EQ(mock.last_mcs_req->max_ul_mcs, 15u);
++}
++
++TEST(ue_mcs_limits_set_remote_command, accepts_independent_downlink_and_uplink_limits)
++{
++  capturing_du_configurator    mock;
++  ue_mcs_limits_remote_command cmd{mock};
++
++  auto res = cmd.execute({{"rnti", 68}, {"max_dl_mcs", 18}, {"max_ul_mcs", 15}});
++
++  ASSERT_TRUE(res.has_value());
++  ASSERT_TRUE(mock.last_mcs_req.has_value());
++  EXPECT_EQ(mock.last_mcs_req->max_dl_mcs, 18u);
++  EXPECT_EQ(mock.last_mcs_req->max_ul_mcs, 15u);
++}
++
++TEST(ue_mcs_limits_set_remote_command, accepts_zero_mcs_limits)
++{
++  capturing_du_configurator    mock;
++  ue_mcs_limits_remote_command cmd{mock};
++
++  auto res = cmd.execute({{"rnti", 68}, {"max_dl_mcs", 0}, {"max_ul_mcs", 0}});
++
++  ASSERT_TRUE(res.has_value());
++  ASSERT_TRUE(mock.last_mcs_req.has_value());
++  EXPECT_EQ(mock.last_mcs_req->max_dl_mcs, 0u);
++  EXPECT_EQ(mock.last_mcs_req->max_ul_mcs, 0u);
++}
++
++TEST(ue_mcs_limits_set_remote_command, accepts_maximum_mcs_limits)
++{
++  capturing_du_configurator    mock;
++  ue_mcs_limits_remote_command cmd{mock};
++
++  auto res = cmd.execute({{"rnti", 68}, {"max_dl_mcs", 28}, {"max_ul_mcs", 28}});
++
++  ASSERT_TRUE(res.has_value());
++  ASSERT_TRUE(mock.last_mcs_req.has_value());
++  EXPECT_EQ(mock.last_mcs_req->max_dl_mcs, 28u);
++  EXPECT_EQ(mock.last_mcs_req->max_ul_mcs, 28u);
++}
++
++// --- ue_mcs_limits_set: invalid configuration requests ---
++
++TEST(ue_mcs_limits_set_remote_command, rejects_non_object_request)
++{
++  capturing_du_configurator    mock;
++  ue_mcs_limits_remote_command cmd{mock};
++
++  auto res = cmd.execute(nlohmann::json::array());
++
++  EXPECT_FALSE(res.has_value());
++  EXPECT_FALSE(mock.last_mcs_req.has_value());
++}
++
++TEST(ue_mcs_limits_set_remote_command, rejects_missing_rnti)
++{
++  capturing_du_configurator    mock;
++  ue_mcs_limits_remote_command cmd{mock};
++
++  auto res = cmd.execute({{"max_dl_mcs", 18}});
++
++  ASSERT_FALSE(res.has_value());
++  EXPECT_NE(res.error().find("rnti"), std::string::npos);
++  EXPECT_FALSE(mock.last_mcs_req.has_value());
++}
++
++TEST(ue_mcs_limits_set_remote_command, rejects_invalid_rnti)
++{
++  const auto invalid_values = nlohmann::json::array(
++      {0, -1, 65536, 68.5, "68", true, nullptr, std::numeric_limits<uint64_t>::max()});
++
++  for (const auto& value : invalid_values) {
++    SCOPED_TRACE(value.dump());
++
++    capturing_du_configurator    mock;
++    ue_mcs_limits_remote_command cmd{mock};
++
++    auto res = cmd.execute({{"rnti", value}, {"max_dl_mcs", 18}});
++
++    ASSERT_FALSE(res.has_value());
++    EXPECT_NE(res.error().find("rnti"), std::string::npos);
++    EXPECT_FALSE(mock.last_mcs_req.has_value());
++  }
++}
++
++TEST(ue_mcs_limits_set_remote_command, rejects_missing_mcs_limits)
++{
++  capturing_du_configurator    mock;
++  ue_mcs_limits_remote_command cmd{mock};
++
++  auto res = cmd.execute({{"rnti", 68}});
++
++  ASSERT_FALSE(res.has_value());
++  EXPECT_FALSE(mock.last_mcs_req.has_value());
++}
++
++TEST(ue_mcs_limits_set_remote_command, rejects_invalid_mcs_limits)
++{
++  const auto invalid_values = nlohmann::json::array(
++      {-1, 29, 18.5, "18", true, nullptr, 4294967314ULL, std::numeric_limits<uint64_t>::max()});
++
++  for (const auto& field : {"max_dl_mcs", "max_ul_mcs"}) {
++    for (const auto& value : invalid_values) {
++      SCOPED_TRACE(field);
++      SCOPED_TRACE(value.dump());
++
++      capturing_du_configurator    mock;
++      ue_mcs_limits_remote_command cmd{mock};
++
++      nlohmann::json request = {{"rnti", 68}};
++      request[field]         = value;
++
++      auto res = cmd.execute(request);
++
++      ASSERT_FALSE(res.has_value());
++      EXPECT_NE(res.error().find(field), std::string::npos);
++      EXPECT_FALSE(mock.last_mcs_req.has_value());
++    }
++  }
++}
++
++TEST(ue_mcs_limits_set_remote_command, rejects_partially_invalid_request)
++{
++  capturing_du_configurator    mock;
++  ue_mcs_limits_remote_command cmd{mock};
++
++  auto res = cmd.execute({{"rnti", 68}, {"max_dl_mcs", 18}, {"max_ul_mcs", 29}});
++
++  EXPECT_FALSE(res.has_value());
++  EXPECT_FALSE(mock.last_mcs_req.has_value());
++}
++
++TEST(ue_mcs_limits_set_remote_command, rejects_mixed_prb_and_mcs_limits)
++{
++  capturing_du_configurator    mock;
++  ue_mcs_limits_remote_command cmd{mock};
++
++  auto res = cmd.execute({{"rnti", 68}, {"max_dl_mcs", 18}, {"max_dl_prbs", 25}});
++
++  EXPECT_FALSE(res.has_value());
++  EXPECT_FALSE(mock.last_mcs_req.has_value());
++  EXPECT_FALSE(mock.last_prb_req.has_value());
++}
++
++TEST(ue_prb_limits_set_remote_command, rejects_mixed_prb_and_mcs_limits)
++{
++  capturing_du_configurator    mock;
++  ue_prb_limits_remote_command cmd{mock};
++
++  auto res = cmd.execute({{"rnti", 68}, {"max_dl_prbs", 25}, {"max_dl_mcs", 18}});
++
++  EXPECT_FALSE(res.has_value());
++  EXPECT_FALSE(mock.last_prb_req.has_value());
++  EXPECT_FALSE(mock.last_mcs_req.has_value());
++}
++// --- ue_mcs_limits_set: DU failure propagation ---
++
++TEST(ue_mcs_limits_set_remote_command, propagates_du_configuration_failure)
++{
++  capturing_du_configurator    mock;
++  ue_mcs_limits_remote_command cmd{mock};
++
++  mock.next_response_success = false;
++
++  auto res = cmd.execute({{"rnti", 68}, {"max_dl_mcs", 18}});
++
++  ASSERT_FALSE(res.has_value());
++  ASSERT_TRUE(mock.last_mcs_req.has_value());
++  EXPECT_EQ(mock.last_mcs_req->rnti, to_rnti(68));
++  EXPECT_EQ(mock.last_mcs_req->max_dl_mcs, 18u);
++  EXPECT_NE(res.error().find("DU"), std::string::npos);
++}
+\ No newline at end of file
+diff --git a/tests/unittests/du_manager/sib19_value_tag_test.cpp b/tests/unittests/du_manager/sib19_value_tag_test.cpp
+index d72e85e7c7..bdb92ebd5c 100644
+--- a/tests/unittests/du_manager/sib19_value_tag_test.cpp
++++ b/tests/unittests/du_manager/sib19_value_tag_test.cpp
+@@ -39,7 +39,10 @@ public:
+   {
+     return {false};
+   }
+-
++  du_ue_mcs_config_response handle_sync_ue_mcs_config(const du_ue_mcs_config_request&) override
++  {
++    return {false};
++  }
+   du_param_config_response handle_sync_operator_config(const du_param_config_request&) override { return {true}; }
+ 
+   async_task<du_param_config_response> handle_operator_config(const du_param_config_request&, task_executor&) override
+diff --git a/tests/unittests/e2/common/e2_test_helpers.h b/tests/unittests/e2/common/e2_test_helpers.h
+index 46d7c4d6f8..abf0d601db 100644
+--- a/tests/unittests/e2/common/e2_test_helpers.h
++++ b/tests/unittests/e2/common/e2_test_helpers.h
+@@ -1100,6 +1100,10 @@ public:
+   {
+     return {false};
+   }
++  odu::du_ue_mcs_config_response handle_sync_ue_mcs_config(const odu::du_ue_mcs_config_request&) override
++  {
++    return {false};
++  }
+   odu::du_param_config_response handle_sync_operator_config(const odu::du_param_config_request& req) override
+   {
+     return odu::du_param_config_response{};
+diff --git a/tests/unittests/e2/e2sm_ccc_control_executor_test.cpp b/tests/unittests/e2/e2sm_ccc_control_executor_test.cpp
+index 1505172fa3..899d3031cd 100644
+--- a/tests/unittests/e2/e2sm_ccc_control_executor_test.cpp
++++ b/tests/unittests/e2/e2sm_ccc_control_executor_test.cpp
+@@ -31,6 +31,10 @@ public:
+   {
+     return {false};
+   }
++  odu::du_ue_mcs_config_response handle_sync_ue_mcs_config(const odu::du_ue_mcs_config_request&) override
++  {
++    return {false};
++  }
+   odu::du_param_config_response handle_sync_operator_config(const odu::du_param_config_request& req) override
+   {
+     return odu::du_param_config_response{};

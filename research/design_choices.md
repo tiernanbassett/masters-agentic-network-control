@@ -69,7 +69,19 @@ Modified OCUDU to include max_dl_prbs and max_ul_prbs in the existing measuremen
 
 Added ue_prb_limits_set websocket command to allow changing DL and UL PRB limits independently. Tested changing and restoring both without restarting the gNB. Seems to work well, limiting DL to 25 PRBs roughly halved throughput.
 
-Could use this to test how the agent responds to performance degradation caused by its own configuration changes. Still need to look into doing something similar with MCS.
+Looked into how OCUDU handles MCS selection and link adaptation. Decided to modify the maximum allowed MCS rather than directly setting the MCS so the existing link adaptation can still operate within the configured limits.
+
+Added ue_mcs_limits_set websocket command to allow changing DL and UL MCS limits independently for individual UEs. Also added max_dl_mcs and max_ul_mcs to the existing measurements sent to InfluxDB.
+
+Tested changing and restoring both without restarting the gNB. Limiting DL MCS to 18 reduced DL throughput by roughly 35% and limiting UL MCS to 15 reduced UL throughput by roughly 48%.
+
+Decided to keep PRB and MCS commands separate so they can be validated independently. Tested changing both together to make sure changing one doesn't overwrite the other.
+
+Can now independently change 4 parameters for each UE (max DL PRBs, max UL PRBs, max DL MCS and max UL MCS).
+
+Could use these to test how the agent responds to performance degradation caused by its own configuration changes, whether it can identify which change caused the degradation and whether it can restore the previous configuration.
+
+Need to investigate power control as another possible action, depends on whether changes have a measurable effect with the simulated UE.
 
 Thinking of having one get_network_summary() tool which returns all measurements + current configuration. Agent can then decide what commands to issue, if a rollback is needed or if no action is needed. Command validators in the apps act as pre-action guardrails.
 

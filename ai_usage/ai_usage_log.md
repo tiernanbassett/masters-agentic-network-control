@@ -58,3 +58,4 @@
 - **18/12/2026:** ChatGPT collaborated with to investigate AI-NNC registration issues, walk through OCUDU source code, and help test changing PRB allocations and MCS.
 - **21/12/2026:** ChatGPT used to help investigate the OCUDU C++ source code and expose metrics and configurations.
 - **24/12/2026:** ChatGPT used to help investigate the OCUDU C++ source code to expose prb configurations. Used to create tests of OCUDU changes.
+- **26/12/2026:** ChatGPT used to help investigate the OCUDU C++ source code to expose mcs configurations. Used to create tests of OCUDU changes.

@@ -36,7 +36,7 @@ Average downlink throughput went from 55.86Mbps to 35.88Mbps and 19.87Mbps respe
 
 Was expecting BLER to decrease with lower MCS but results were inconsistent, possibly affected by the real-time failures on the VPS. Need to investigate further.
 
-Both PRB and MCS limits seem suitable for exposing to the agent. Can now change PRB limits dynamically, still need to look into MCS.
+Both PRB and MCS limits seem suitable for exposing to the agent. Can now change both dynamically without restarting the gNB.
 
 ## InfluxDB
 
@@ -57,8 +57,11 @@ Average measurement age went from 27.08s to 5.61s across 24 requests before and 
 - docker-compose.vps.yml: Restricts exposed ports to localhost and disables python output buffering in Telegraf.
 - patches/0001-ue-prb-telemetry.patch: Modified OCUDU to include the configured uplink and downlink PRB limits in the existing UE measurements. Also fixed a potential issue when looking up an unknown RNTI.
 - patches/0002-runtime-ue-prb-control.patch: Modified OCUDU to allow changing DL and UL PRB limits independently through the websocket. Apply after 0001.
+- patches/0003-runtime-ue-mcs-control.patch: Modified OCUDU to allow changing DL and UL MCS limits independently through the websocket. Also added the configured MCS limits to the existing UE measurements. Apply after 0002.
 
-Verified that applying both patches to the original OCUDU commit reproduces the modified source code.
+Verified that applying all 3 patches in order to the original OCUDU commit reproduces the modified source and test files.
+
+Git tree hash: a9550f955e73d696aeb22aabb9bfb31c4f4c1bed
 
 ## Current Progress
 
@@ -86,15 +89,27 @@ Results in testing/configuration/runtime_prb_results.md.
 
 Saved the working docker image as ocudu/gnb:runtime-prb.
 
+Added ue_mcs_limits_set websocket command to OCUDU. Also added max_dl_mcs and max_ul_mcs to the measurements sent to InfluxDB.
+
+Tested changing DL and UL MCS limits independently and restoring both without restarting the gNB. Restricting DL MCS to 18 reduced DL throughput by roughly 35% and restricting UL MCS to 15 reduced UL throughput by roughly 48%.
+
+Also tested changing PRB and MCS limits together to make sure changing one doesn't overwrite the other. Both can be changed and restored independently.
+
+Results in testing/configuration/runtime_mcs_results.md.
+
+Saved the working docker image as ocudu/gnb:runtime-mcs.
+
+Built and ran du_high_remote_commands_test in a separate docker container. All 80 tests passed including the new PRB and MCS tests.
+
 ## Current Issues
 
 Still getting real-time failures, need to investigate further and see how much of an impact this will have on experiments.
 
 Some measurements unavailable or contain simulated placeholder values.
 
-Need to integrate the new PRB command with AI-NNC and implement rollback.
+Need to integrate the new PRB and MCS commands with AI-NNC and implement rollback.
 
-Need to look into changing MCS limits dynamically as well.
+Need to investigate whether power control can be implemented and meaningfully tested with the simulated UE.
 
 Encountered an issue where the srsRAN node was no longer registered despite still running and sending alive messages. Restarting the node resolved this, need to investigate why this happened.
 
