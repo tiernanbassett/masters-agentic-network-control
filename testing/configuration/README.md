@@ -47,8 +47,22 @@ Using a dummy radio so can't verify the effect on signal strength or coverage.
 
 Results in runtime_ssb_power_results.md.
 
+## Runtime UE Power Control Testing
+
+Added runtime_ue_power_control.py to send commands directly to OCUDU through the websocket and collect_ue_power_measurements.py to retrieve measurements from InfluxDB and save to CSV.
+
+Tested increasing, reducing and restoring the target PUSCH SINR without restarting the gNB. Also tested a fractional value and checked that PRB and MCS limits remained unchanged.
+
+18 offline Python checks passed.
+
+Results in runtime_ue_power_results.md.
+
 ## OCUDU Unit Tests
 
 Added 10 C++ tests for PRB configuration and another 14 when implementing MCS configuration.
 
 Built du_high_remote_commands_test in a separate Docker container with BUILD_TESTING enabled. All 80 tests passed including the existing tests.
+
+Added another 12 remote command tests and 5 scheduler tests when implementing UE power control.
+
+Built and ran du_high_remote_commands_test and sched_ue_context_test. All 92 remote command tests and 186 scheduler tests passed.

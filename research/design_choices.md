@@ -87,7 +87,13 @@ Also tested changing SSB power at cell level. Had to modify the test mode F1AP a
 
 Can verify that the configuration changes are processed but can't verify the effect on signal strength or coverage using a dummy radio. Could still use this to test the agent's guardrails and rollback functionality.
 
-Need to investigate whether UE power control can be implemented and meaningfully tested with the simulated UE.
+Decided to expose the target PUSCH SINR to the agent so OCUDU's existing closed-loop power controller can calculate the appropriate transmit power adjustments.
+
+Added ue_pusch_power_control_set websocket command and included the configured target SINR in the existing UE measurements.
+
+The simulated UE has a hardcoded uplink SINR of 100dB so can't properly test the effect on actual transmit power. Tested the scheduler separately using synthetic power headroom reports and a simulated SINR of 10dB. Changing the target resulted in the expected transmit power control commands.
+
+Can use this to test configuration validation and rollback. PRB and MCS limits are more suitable for experiments involving measurable throughput degradation and recovery.
 
 Thinking of having one get_network_summary() tool which returns all measurements + current configuration. Agent can then decide what commands to issue, if a rollback is needed or if no action is needed. Command validators in the apps act as pre-action guardrails.
 

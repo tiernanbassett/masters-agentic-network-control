@@ -1,0 +1,1068 @@
+diff --git a/apps/helpers/metrics/json_generators/du_high/scheduler.cpp b/apps/helpers/metrics/json_generators/du_high/scheduler.cpp
+index 5b99c4223f..edc8b8e957 100644
+--- a/apps/helpers/metrics/json_generators/du_high/scheduler.cpp
++++ b/apps/helpers/metrics/json_generators/du_high/scheduler.cpp
+@@ -53,6 +53,9 @@ void to_json(nlohmann::json& json, const scheduler_ue_metrics& metrics)
+   if (metrics.max_ul_mcs.has_value()) {
+     json["max_ul_mcs"] = *metrics.max_ul_mcs;
+   }
++  if (metrics.target_pusch_sinr_db.has_value()) {
++    json["target_pusch_sinr_db"] = *metrics.target_pusch_sinr_db;
++  }
+   json["cqi"]  = (metrics.cqi_stats.get_nof_observations() > 0)
+                      ? static_cast<uint8_t>(std::round(metrics.cqi_stats.get_mean()))
+                      : -1;
+diff --git a/apps/units/flexible_o_du/o_du_high/du_high/commands/du_high_remote_commands.cpp b/apps/units/flexible_o_du/o_du_high/du_high/commands/du_high_remote_commands.cpp
+index cbb6d12982..a3e41e5706 100644
+--- a/apps/units/flexible_o_du/o_du_high/du_high/commands/du_high_remote_commands.cpp
++++ b/apps/units/flexible_o_du/o_du_high/du_high/commands/du_high_remote_commands.cpp
+@@ -292,6 +292,10 @@ expected<nlohmann::json, std::string> ue_prb_limits_remote_command::execute(cons
+   }
+ 
+   req.rnti = to_rnti(rnti);
++
++  if (json.contains("target_sinr_db")) {
++    return make_unexpected("PUSCH power must be configured separately");
++  }
+   // Reject combined PRB and MCS configuration requests.
+   if (json.contains("max_dl_mcs") || json.contains("max_ul_mcs")) {
+     return make_unexpected("PRB and MCS limits must be configured separately");
+@@ -350,6 +354,10 @@ expected<nlohmann::json, std::string> ue_mcs_limits_remote_command::execute(cons
+ 
+   req.rnti = to_rnti(rnti);
+ 
++  if (json.contains("target_sinr_db")) {
++    return make_unexpected("PUSCH power must be configured separately");
++  }
++
+   // Reject combined PRB and MCS configuration requests.
+   if (json.contains("max_dl_prbs") || json.contains("max_ul_prbs")) {
+     return make_unexpected("PRB and MCS limits must be configured separately");
+@@ -386,6 +394,61 @@ expected<nlohmann::json, std::string> ue_mcs_limits_remote_command::execute(cons
+ 
+   return make_unexpected("UE MCS configuration procedure failed to be applied by the DU");
+ }
++expected<nlohmann::json, std::string>
++ue_pusch_power_control_remote_command::execute(const nlohmann::json& json)
++{
++  if (!json.is_object()) {
++    return make_unexpected("UE PUSCH power configuration must be a JSON object");
++  }
++
++  odu::du_ue_pusch_power_config_request req{};
++
++  // Validate the UE identifier.
++  auto rnti_key = json.find("rnti");
++  if (rnti_key == json.end()) {
++    return make_unexpected("'rnti' field is missing and it is mandatory");
++  }
++
++  uint16_t rnti = 0;
++  if (auto res = parse_int_in_range<to_underlying(rnti_t::MIN_CRNTI), to_underlying(rnti_t::MAX_CRNTI)>(
++          rnti, *rnti_key, "rnti");
++      !res) {
++    return make_unexpected(res.error());
++  }
++
++  req.rnti = to_rnti(rnti);
++
++  // Reject combined configuration requests.
++  if (json.contains("max_dl_prbs") || json.contains("max_ul_prbs") ||
++      json.contains("max_dl_mcs") || json.contains("max_ul_mcs")) {
++    return make_unexpected("PRB, MCS and PUSCH power must be configured separately");
++  }
++
++  // Validate the requested target SINR before converting to float.
++  auto sinr_key = json.find("target_sinr_db");
++  if (sinr_key == json.end()) {
++    return make_unexpected("'target_sinr_db' field is missing and it is mandatory");
++  }
++
++  if (!sinr_key->is_number()) {
++    return make_unexpected("'target_sinr_db' must be a number");
++  }
++
++  const double target_sinr_db = sinr_key->get<double>();
++
++  if (!(target_sinr_db >= -5.0 && target_sinr_db <= 30.0)) {
++    return make_unexpected("'target_sinr_db' must be between -5 and 30 dB");
++  }
++
++  req.target_pusch_sinr = static_cast<float>(target_sinr_db);
++
++  if (configurator.handle_sync_ue_pusch_power_config(req).success) {
++    return {};
++  }
++
++  return make_unexpected("UE PUSCH power configuration procedure failed to be applied by the DU");
++}
++
+ /// Parses a NR cell global identifier (PLMN + NCI) from a JSON cell entry.
+ static expected<nr_cell_global_id_t, std::string> parse_cgi(const nlohmann::json& cell)
+ {
+diff --git a/apps/units/flexible_o_du/o_du_high/du_high/commands/du_high_remote_commands.h b/apps/units/flexible_o_du/o_du_high/du_high/commands/du_high_remote_commands.h
+index 8cc2fbfb5d..c523a449bb 100644
+--- a/apps/units/flexible_o_du/o_du_high/du_high/commands/du_high_remote_commands.h
++++ b/apps/units/flexible_o_du/o_du_high/du_high/commands/du_high_remote_commands.h
+@@ -66,6 +66,27 @@ public:
+   // See interface for documentation.
+   expected<nlohmann::json, std::string> execute(const nlohmann::json& json) override;
+ };
++/// Remote command that modifies the UE-specific PUSCH target SINR.
++class ue_pusch_power_control_remote_command : public app_services::remote_command
++{
++  odu::du_configurator& configurator;
++
++public:
++  explicit ue_pusch_power_control_remote_command(odu::du_configurator& configurator_) :
++    configurator(configurator_)
++  {
++  }
++
++  std::string_view get_name() const override { return "ue_pusch_power_control_set"; }
++
++  std::string_view get_description() const override
++  {
++    return "Modifies the UE-specific PUSCH target SINR in dB";
++  }
++
++  expected<nlohmann::json, std::string> execute(const nlohmann::json& json) override;
++};
++
+ /// Remote command that modifies UE-specific MCS limits.
+ class ue_mcs_limits_remote_command : public app_services::remote_command
+ {
+diff --git a/apps/units/flexible_o_du/o_du_high/o_du_high_unit_factory.cpp b/apps/units/flexible_o_du/o_du_high/o_du_high_unit_factory.cpp
+index 94818bc968..6533cc7d96 100644
+--- a/apps/units/flexible_o_du/o_du_high/o_du_high_unit_factory.cpp
++++ b/apps/units/flexible_o_du/o_du_high/o_du_high_unit_factory.cpp
+@@ -264,6 +264,8 @@ o_du_high_unit ocudu::make_o_du_high_unit(const o_du_high_unit_config&  o_du_hig
+       std::make_unique<ue_prb_limits_remote_command>(odu_unit.o_du_hi->get_du_high().get_du_configurator()));
+   odu_unit.commands.remote.push_back(
+       std::make_unique<ue_mcs_limits_remote_command>(odu_unit.o_du_hi->get_du_high().get_du_configurator()));
++  odu_unit.commands.remote.push_back(
++      std::make_unique<ue_pusch_power_control_remote_command>(odu_unit.o_du_hi->get_du_high().get_du_configurator()));
+   odu_unit.commands.remote.push_back(
+       std::make_unique<sib_update_remote_command>(odu_unit.o_du_hi->get_du_high().get_du_configurator()));
+ 
+diff --git a/include/ocudu/du/du_high/du_manager/du_configurator.h b/include/ocudu/du/du_high/du_manager/du_configurator.h
+index 8aa960e09a..78db2995fa 100644
+--- a/include/ocudu/du/du_high/du_manager/du_configurator.h
++++ b/include/ocudu/du/du_high/du_manager/du_configurator.h
+@@ -68,6 +68,20 @@ struct du_ue_mcs_config_request {
+ struct du_ue_mcs_config_response {
+   bool success = false;
+ };
++
++/// UE-specific PUSCH power control configuration.
++struct du_ue_pusch_power_config_request {
++  /// C-RNTI of the UE being reconfigured.
++  rnti_t rnti;
++  /// Target PUSCH SINR in dB.
++  std::optional<float> target_pusch_sinr = std::nullopt;
++};
++
++/// Result of a UE PUSCH power configuration procedure.
++struct du_ue_pusch_power_config_response {
++  bool success = false;
++};
++
+ /// Parameters of a cell that need to be configured during the DU cell operation.
+ struct du_cell_param_config_request {
+   du_cell_param_config_request() = default;
+@@ -161,6 +175,11 @@ public:
+   virtual du_ue_prb_config_response handle_sync_ue_prb_config(const du_ue_prb_config_request& req) = 0;
+   /// Applies UE-specific MCS limits and waits for the configuration procedure to complete.
+   virtual du_ue_mcs_config_response handle_sync_ue_mcs_config(const du_ue_mcs_config_request& req) = 0;
++
++  /// Applies a UE-specific PUSCH target SINR and waits for completion.
++  virtual du_ue_pusch_power_config_response
++  handle_sync_ue_pusch_power_config(const du_ue_pusch_power_config_request& req) = 0;
++
+   /// \brief Apply new config updates requested from outside the DU, in a blocking fashion.
+   ///
+   /// The caller will block until the procedure is complete.
+diff --git a/include/ocudu/scheduler/scheduler_configurator.h b/include/ocudu/scheduler/scheduler_configurator.h
+index e3712de7eb..7b56905223 100644
+--- a/include/ocudu/scheduler/scheduler_configurator.h
++++ b/include/ocudu/scheduler/scheduler_configurator.h
+@@ -141,6 +141,8 @@ struct sched_ue_config_request {
+   std::optional<unsigned> max_dl_mcs = std::nullopt;
+   /// Maximum uplink MCS. If absent, the existing limit is retained.
+   std::optional<unsigned> max_ul_mcs = std::nullopt;
++  /// UE-specific PUSCH target SINR in dB. If absent, the existing target is retained.
++  std::optional<float> target_pusch_sinr = std::nullopt;
+ };
+ 
+ /// Request to create a new UE in scheduler.
+diff --git a/include/ocudu/scheduler/scheduler_metrics.h b/include/ocudu/scheduler/scheduler_metrics.h
+index cff83541f8..2031defed5 100644
+--- a/include/ocudu/scheduler/scheduler_metrics.h
++++ b/include/ocudu/scheduler/scheduler_metrics.h
+@@ -36,6 +36,8 @@ struct scheduler_ue_metrics {
+   std::optional<unsigned> max_dl_mcs;
+   /// Configured maximum uplink MCS for this UE.
+   std::optional<unsigned> max_ul_mcs;
++  /// Configured PUSCH target SINR for this UE in dB.
++  std::optional<float> target_pusch_sinr_db;
+   /// Average MCS index used for DL grants.
+   sch_mcs_index dl_mcs;
+   /// Number of RBs used for PDSCH.
+diff --git a/lib/du/du_high/du_manager/du_manager_impl.cpp b/lib/du/du_high/du_manager/du_manager_impl.cpp
+index d28c77793a..d912398a77 100644
+--- a/lib/du/du_high/du_manager/du_manager_impl.cpp
++++ b/lib/du/du_high/du_manager/du_manager_impl.cpp
+@@ -14,6 +14,7 @@
+ #include "procedures/du_param_config_procedure.h"
+ #include "procedures/du_pws_broadcast_procedure.h"
+ #include "procedures/du_ue_mcs_configuration_procedure.h"
++#include "procedures/du_ue_pusch_power_configuration_procedure.h"
+ #include "procedures/du_ue_prb_configuration_procedure.h"
+ #include "procedures/du_ue_reset_procedure.h"
+ #include "procedures/du_ue_ric_configuration_procedure.h"
+@@ -221,6 +222,36 @@ du_manager_impl::handle_sync_ue_mcs_config(const du_ue_mcs_config_request& req)
+   ev.wait();
+   return resp;
+ }
++
++du_ue_pusch_power_config_response
++du_manager_impl::handle_sync_ue_pusch_power_config(const du_ue_pusch_power_config_request& req)
++{
++  sync_event                ev;
++  du_ue_pusch_power_config_response resp{};
++
++  // Move to the DU manager execution context.
++  execute_until_success(
++      params.services.du_mng_exec, params.services.timers, [this, req, &resp, tk = ev.get_token()]() mutable {
++        // Keep the event token alive until the configuration procedure completes.
++        bool scheduled = main_ctrl_loop.schedule(
++            launch_async([this, req, &resp, tk = std::move(tk)](coro_context<async_task<void>>& ctx) {
++              CORO_BEGIN(ctx);
++
++              CORO_AWAIT_VALUE(resp, launch_async<du_ue_pusch_power_configuration_procedure>(req, ue_mng, params));
++
++              CORO_RETURN();
++            }));
++
++        if (!scheduled) {
++          logger.warning("Failed to schedule UE PUSCH power configuration procedure");
++        }
++      });
++
++  // Wait for the configuration procedure to complete or the task to be rejected.
++  ev.wait();
++  return resp;
++}
++
+ async_task<du_param_config_response> du_manager_impl::handle_operator_config(const du_param_config_request& req,
+                                                                              task_executor& continuation_exec)
+ {
+diff --git a/lib/du/du_high/du_manager/du_manager_impl.h b/lib/du/du_high/du_manager/du_manager_impl.h
+index 3d4a319674..bc9a7f0bbf 100644
+--- a/lib/du/du_high/du_manager/du_manager_impl.h
++++ b/lib/du/du_high/du_manager/du_manager_impl.h
+@@ -77,6 +77,8 @@ public:
+   configure_ue_mac_scheduler(const du_mac_sched_control_config& reconf) override;
+   du_ue_prb_config_response handle_sync_ue_prb_config(const du_ue_prb_config_request& req) override;
+   du_ue_mcs_config_response handle_sync_ue_mcs_config(const du_ue_mcs_config_request& req) override;
++  du_ue_pusch_power_config_response
++  handle_sync_ue_pusch_power_config(const du_ue_pusch_power_config_request& req) override;
+   du_param_config_response             handle_sync_operator_config(const du_param_config_request& req) override;
+   async_task<du_param_config_response> handle_operator_config(const du_param_config_request& req,
+                                                               task_executor& continuation_exec) override;
+diff --git a/lib/du/du_high/du_manager/procedures/CMakeLists.txt b/lib/du/du_high/du_manager/procedures/CMakeLists.txt
+index 4fd21de8ca..87322bb030 100644
+--- a/lib/du/du_high/du_manager/procedures/CMakeLists.txt
++++ b/lib/du/du_high/du_manager/procedures/CMakeLists.txt
+@@ -9,6 +9,7 @@ set(SOURCES
+         du_ue_ric_configuration_procedure.cpp
+         du_ue_prb_configuration_procedure.cpp
+         du_ue_mcs_configuration_procedure.cpp
++        du_ue_pusch_power_configuration_procedure.cpp
+         du_param_config_procedure.cpp
+         du_mac_ntn_param_update_procedure.cpp
+         du_pws_broadcast_procedure.cpp
+diff --git a/lib/du/du_high/du_manager/procedures/du_ue_pusch_power_configuration_procedure.cpp b/lib/du/du_high/du_manager/procedures/du_ue_pusch_power_configuration_procedure.cpp
+new file mode 100644
+index 0000000000..e1d257b7bd
+--- /dev/null
++++ b/lib/du/du_high/du_manager/procedures/du_ue_pusch_power_configuration_procedure.cpp
+@@ -0,0 +1,92 @@
++// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
++
++#include "du_ue_pusch_power_configuration_procedure.h"
++#include "ocudu/du/du_high/du_manager/du_manager_params.h"
++#include "ocudu/support/async/execute_on_blocking.h"
++
++using namespace ocudu;
++using namespace odu;
++
++du_ue_pusch_power_configuration_procedure::du_ue_pusch_power_configuration_procedure(
++    const du_ue_pusch_power_config_request& request_,
++    du_ue_manager_repository&       ue_mng_,
++    const du_manager_params&        du_params_) :
++  request(request_), ue_mng(ue_mng_), du_params(du_params_)
++{
++}
++
++void du_ue_pusch_power_configuration_procedure::operator()(
++    coro_context<async_task<du_ue_pusch_power_config_response>>& ctx)
++{
++  CORO_BEGIN(ctx);
++
++  // Move to the DU manager execution context.
++  CORO_AWAIT(execute_on_blocking(du_params.services.du_mng_exec, du_params.services.timers));
++
++  // Execute the configuration within the UE task loop.
++  CORO_AWAIT(dispatch_ue_config_task());
++
++  CORO_RETURN(ue_config_completed.get());
++}
++
++manual_event<du_ue_pusch_power_config_response>& du_ue_pusch_power_configuration_procedure::dispatch_ue_config_task()
++{
++  // Reject missing or invalid PUSCH target SINR values.
++  if (!request.target_pusch_sinr.has_value() ||
++      !(*request.target_pusch_sinr >= -5.0f && *request.target_pusch_sinr <= 30.0f)) {
++    ue_config_completed.set(du_ue_pusch_power_config_response{false});
++    return ue_config_completed;
++  }
++
++  du_ue* ue = ue_mng.find_rnti(request.rnti);
++  if (ue == nullptr) {
++    ue_config_completed.set(du_ue_pusch_power_config_response{false});
++    return ue_config_completed;
++  }
++
++  const du_ue_index_t ue_index = ue->ue_index;
++
++  bool scheduled = ue_mng.schedule_async_task(
++      ue_index,
++      launch_async([this, ue_index, current_ue = static_cast<du_ue*>(nullptr)](
++                       coro_context<async_task<void>>& ctx) mutable {
++        CORO_BEGIN(ctx);
++
++        // Verify that the UE still matches the requested RNTI after queueing.
++        current_ue = ue_mng.find_ue(ue_index);
++        if (current_ue == nullptr || current_ue->rnti != request.rnti) {
++          ue_config_completed.set(du_ue_pusch_power_config_response{false});
++          CORO_EARLY_RETURN();
++        }
++
++        CORO_AWAIT_VALUE(const mac_ue_reconfiguration_response result, handle_mac_config(*current_ue));
++
++        if (result.result) {
++          du_params.mac.mgr.get_ue_configurator().handle_ue_config_applied(result.ue_index);
++        }
++
++        ue_config_completed.set(du_ue_pusch_power_config_response{result.result});
++        CORO_RETURN();
++      }));
++
++  // Signal failure if the UE task queue rejected the request.
++  if (!scheduled) {
++    ue_config_completed.set(du_ue_pusch_power_config_response{false});
++  }
++
++  return ue_config_completed;
++}
++
++async_task<mac_ue_reconfiguration_response>
++du_ue_pusch_power_configuration_procedure::handle_mac_config(const du_ue& ue)
++{
++  mac_ue_reconfiguration_request mac_request{};
++
++  mac_request.ue_index              = ue.ue_index;
++  mac_request.crnti                 = ue.rnti;
++  mac_request.pcell_index           = ue.pcell_index;
++  mac_request.sched_cfg.cause       = sched_ue_config_request::causes::not_rrc_proc;
++  mac_request.sched_cfg.target_pusch_sinr = request.target_pusch_sinr;
++
++  return du_params.mac.mgr.get_ue_configurator().handle_ue_reconfiguration_request(mac_request);
++}
+diff --git a/lib/du/du_high/du_manager/procedures/du_ue_pusch_power_configuration_procedure.h b/lib/du/du_high/du_manager/procedures/du_ue_pusch_power_configuration_procedure.h
+new file mode 100644
+index 0000000000..4fc6e82ded
+--- /dev/null
++++ b/lib/du/du_high/du_manager/procedures/du_ue_pusch_power_configuration_procedure.h
+@@ -0,0 +1,40 @@
++// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
++
++#pragma once
++
++#include "../du_ue/du_ue_manager_repository.h"
++#include "ocudu/du/du_high/du_manager/du_configurator.h"
++#include "ocudu/mac/mac_ue_configurator.h"
++#include "ocudu/support/async/manual_event.h"
++
++namespace ocudu {
++namespace odu {
++
++/// Procedure for updating UE-specific PUSCH target SINR during DU operation.
++class du_ue_pusch_power_configuration_procedure
++{
++public:
++  du_ue_pusch_power_configuration_procedure(const du_ue_pusch_power_config_request& request_,
++                                   du_ue_manager_repository&       ue_mng_,
++                                   const du_manager_params&        du_params_);
++
++  void operator()(coro_context<async_task<du_ue_pusch_power_config_response>>& ctx);
++
++  const char* name() const { return "UE PUSCH power configuration"; }
++
++private:
++  /// Dispatches the PUSCH power configuration request to the UE task loop.
++  manual_event<du_ue_pusch_power_config_response>& dispatch_ue_config_task();
++
++  /// Submits the requested PUSCH target SINR to the MAC.
++  async_task<mac_ue_reconfiguration_response> handle_mac_config(const du_ue& ue);
++
++  const du_ue_pusch_power_config_request request;
++  du_ue_manager_repository&       ue_mng;
++  const du_manager_params&        du_params;
++
++  manual_event<du_ue_pusch_power_config_response> ue_config_completed;
++};
++
++} // namespace odu
++} // namespace ocudu
+diff --git a/lib/mac/mac_ctrl/mac_controller.cpp b/lib/mac/mac_ctrl/mac_controller.cpp
+index cf3bd22562..78eb096e85 100644
+--- a/lib/mac/mac_ctrl/mac_controller.cpp
++++ b/lib/mac/mac_ctrl/mac_controller.cpp
+@@ -117,21 +117,24 @@ mac_controller::handle_ue_reconfiguration_request(const mac_ue_reconfiguration_r
+   const bool            had_cs_rnti = ue_ctx->cs_rnti != rnti_t::INVALID_RNTI;
+   std::optional<rnti_t> cs_rnti     = {};
+ 
+-  // Preserve the existing configured grant when updating PRB or MCS limits.
++  // Preserve the existing configured grant during runtime UE configuration updates.
+   const bool has_prb_limits = msg.sched_cfg.max_dl_prbs.has_value() || msg.sched_cfg.max_ul_prbs.has_value();
+   const bool has_mcs_limits = msg.sched_cfg.max_dl_mcs.has_value() || msg.sched_cfg.max_ul_mcs.has_value();
+ 
+-  if (has_prb_limits || has_mcs_limits) {
++  const bool has_pusch_target = msg.sched_cfg.target_pusch_sinr.has_value();
++
++  if (has_prb_limits || has_mcs_limits || has_pusch_target) {
+     if (had_cs_rnti) {
+       cs_rnti = ue_ctx->cs_rnti;
+     }
+ 
+     // Reject mixed requests before modifying MAC resources.
+     if ((has_prb_limits && has_mcs_limits) ||
++        (has_pusch_target && (has_prb_limits || has_mcs_limits)) ||
+         msg.cs_rnti_requested || msg.assigned_cs_rnti.has_value() ||
+         !msg.bearers_to_addmod.empty() || !msg.bearers_to_rem.empty() ||
+         msg.mac_cell_group_cfg.has_value() || msg.phy_cell_group_cfg.has_value()) {
+-      logger.warning("ue={}: Discarding UE limit update combined with other configuration changes.",
++      logger.warning("ue={}: Discarding runtime UE update combined with other configuration changes.",
+                      msg.ue_index);
+ 
+       return launch_async([resp = mac_ue_reconfiguration_response{msg.ue_index, false, cs_rnti}](
+diff --git a/lib/scheduler/cell_event_manager.cpp b/lib/scheduler/cell_event_manager.cpp
+index c0c76deb18..052bf77104 100644
+--- a/lib/scheduler/cell_event_manager.cpp
++++ b/lib/scheduler/cell_event_manager.cpp
+@@ -560,12 +560,14 @@ void cell_event_manager::handle_ue_creation(ue_config_update_event ev)
+     const unsigned      max_ul_prbs = rrm_cfg.pusch_grant_size_limits.stop();
+     const unsigned      max_dl_mcs  = ev.next_config().pcell_cfg().get_max_dl_mcs();
+     const unsigned      max_ul_mcs  = ev.next_config().pcell_cfg().get_max_ul_mcs();
++    const float target_pusch_sinr_db = ev.next_config().pcell_cfg().get_target_pusch_sinr();
+     if (ue_ev_handler.handle_ue_creation(std::move(ev))) {
+       // Trace/log event.
+       ev_logger.enqueue(scheduler_event_logger::ue_creation_event{ue_index, crnti, cell_cfg.cell_index});
+       metrics.handle_ue_creation(ue_index, crnti, pci);
+       metrics.set_ue_prb_limits(ue_index, max_dl_prbs, max_ul_prbs);
+       metrics.set_ue_mcs_limits(ue_index, max_dl_mcs, max_ul_mcs);
++      metrics.set_ue_target_pusch_sinr(ue_index, target_pusch_sinr_db);
+     }
+   });
+ }
+@@ -580,12 +582,14 @@ void cell_event_manager::handle_ue_reconfiguration(ue_config_update_event ev)
+     const unsigned      max_ul_prbs = rrm_cfg.pusch_grant_size_limits.stop();
+     const unsigned      max_dl_mcs  = ev.next_config().pcell_cfg().get_max_dl_mcs();
+     const unsigned      max_ul_mcs  = ev.next_config().pcell_cfg().get_max_ul_mcs();
++    const float target_pusch_sinr_db = ev.next_config().pcell_cfg().get_target_pusch_sinr();
+     if (ue_ev_handler.handle_ue_reconfiguration(std::move(ev))) {
+       // Trace/log event.
+       ev_logger.enqueue(scheduler_event_logger::ue_reconf_event{ue_index, crnti});
+       metrics.handle_ue_reconfiguration(ue_index);
+       metrics.set_ue_prb_limits(ue_index, max_dl_prbs, max_ul_prbs);
+       metrics.set_ue_mcs_limits(ue_index, max_dl_mcs, max_ul_mcs);
++      metrics.set_ue_target_pusch_sinr(ue_index, target_pusch_sinr_db);
+     }
+   });
+ }
+diff --git a/lib/scheduler/config/sched_config_manager.cpp b/lib/scheduler/config/sched_config_manager.cpp
+index e571f913a1..f4e987a4ab 100644
+--- a/lib/scheduler/config/sched_config_manager.cpp
++++ b/lib/scheduler/config/sched_config_manager.cpp
+@@ -246,19 +246,22 @@ ue_config_update_event sched_config_manager::update_ue(const sched_ue_reconfigur
+   // Make a copy of the current UE dedicated config.
+   auto next_ded_cfg = std::make_unique<ue_configuration>(current_ue_cfg);
+ 
+-  // Apply PRB or MCS limits without changing unrelated UE configuration.
++  // Apply runtime UE updates without changing unrelated UE configuration.
+   const auto& cfg = cfg_req.cfg;
+   const bool has_prb_limits = cfg.max_dl_prbs.has_value() || cfg.max_ul_prbs.has_value();
+   const bool has_mcs_limits = cfg.max_dl_mcs.has_value() || cfg.max_ul_mcs.has_value();
+ 
+-  if (has_prb_limits || has_mcs_limits) {
++  const bool has_pusch_target = cfg.target_pusch_sinr.has_value();
++
++  if (has_prb_limits || has_mcs_limits || has_pusch_target) {
+     if ((has_prb_limits && has_mcs_limits) ||
++        (has_pusch_target && (has_prb_limits || has_mcs_limits)) ||
+         cfg.cause != sched_ue_config_request::causes::not_rrc_proc ||
+         cfg.cells.has_value() || cfg.lc_config_list.has_value() ||
+         cfg.res_alloc_cfg.has_value() || cfg.drx_cfg.has_value() ||
+         cfg.meas_gap_cfg.has_value() || cfg.ue_specific_koffset_supported ||
+         cfg_req.cs_rnti.has_value()) {
+-      logger.error("ue={}: Discarding UE limit update combined with other configuration changes.", cfg_req.ue_index);
++      logger.error("ue={}: Discarding runtime UE update combined with other configuration changes.", cfg_req.ue_index);
+       return ue_config_update_event{cfg_req.ue_index, *this};
+     }
+ 
+@@ -271,6 +274,11 @@ ue_config_update_event sched_config_manager::update_ue(const sched_ue_reconfigur
+       logger.error("ue={}: Discarding invalid UE MCS limits.", cfg_req.ue_index);
+       return ue_config_update_event{cfg_req.ue_index, *this};
+     }
++
++    if (has_pusch_target && !next_ded_cfg->try_update_target_pusch_sinr(*cfg.target_pusch_sinr)) {
++      logger.error("ue={}: Discarding invalid UE PUSCH target SINR.", cfg_req.ue_index);
++      return ue_config_update_event{cfg_req.ue_index, *this};
++    }
+   } else {
+     // Apply the delta config.
+     next_ded_cfg->update(added_cells, group_cfg_pool[group_idx]->reconf_ue(cfg_req));
+diff --git a/lib/scheduler/config/ue_configuration.cpp b/lib/scheduler/config/ue_configuration.cpp
+index 693e7e3ed3..32964b8c7e 100644
+--- a/lib/scheduler/config/ue_configuration.cpp
++++ b/lib/scheduler/config/ue_configuration.cpp
+@@ -642,7 +642,8 @@ ue_cell_configuration::ue_cell_configuration(const ue_cell_configuration& other)
+   multi_cells_configured(other.multi_cells_configured),
+   nof_dl_ports(other.nof_dl_ports),
+   max_dl_mcs(other.max_dl_mcs),
+-  max_ul_mcs(other.max_ul_mcs)
++  max_ul_mcs(other.max_ul_mcs),
++  target_pusch_sinr(other.target_pusch_sinr)
+ {
+   // Preserve resource allocation settings across UE configuration updates.
+   set_rrm_config(other.rrm_cfg());
+@@ -835,6 +836,24 @@ void ue_configuration::update(const cell_common_configuration_list& common_cells
+   }
+ }
+ 
++float ue_cell_configuration::get_target_pusch_sinr() const
++{
++  return target_pusch_sinr.value_or(cell_cfg_common.expert_cfg.ue.ul_power_ctrl.target_pusch_sinr);
++}
++
++bool ue_configuration::try_update_target_pusch_sinr(float target_sinr_db)
++{
++  if (!(target_sinr_db >= -5.0f && target_sinr_db <= 30.0f) || nof_cells() == 0) {
++    return false;
++  }
++
++  for (const auto& cell_index : ue_cell_to_du_cell_index) {
++    du_cells[cell_index]->set_target_pusch_sinr(target_sinr_db);
++  }
++
++  return true;
++}
++
+ bool ue_configuration::try_update_prb_limits(std::optional<unsigned> max_dl_prbs,
+                                             std::optional<unsigned> max_ul_prbs)
+ {
+diff --git a/lib/scheduler/config/ue_configuration.h b/lib/scheduler/config/ue_configuration.h
+index 46b33f1349..7e86c64b6e 100644
+--- a/lib/scheduler/config/ue_configuration.h
++++ b/lib/scheduler/config/ue_configuration.h
+@@ -148,6 +148,12 @@ public:
+   /// Sets the maximum uplink MCS configured for the UE.
+   void set_max_ul_mcs(unsigned value) { max_ul_mcs = value; }
+ 
++  /// Returns the UE-specific PUSCH target SINR or the cell default.
++  float get_target_pusch_sinr() const;
++
++  /// Sets the UE-specific PUSCH target SINR in dB.
++  void set_target_pusch_sinr(float value) { target_pusch_sinr = value; }
++
+   const std::optional<drx_config>& get_drx_cfg() const { return drx_cfg; }
+ 
+   /// \brief Returns whether the UE has a dedicated configuration in this cell.
+@@ -274,6 +280,9 @@ private:
+ 
+   /// Maximum uplink MCS for the UE.
+   unsigned max_ul_mcs = 28;
++
++  /// Optional UE-specific PUSCH target SINR in dB.
++  std::optional<float> target_pusch_sinr = std::nullopt;
+ };
+ 
+ /// Structure that holds all the information related with the configuration of a UE in the scheduler.
+@@ -338,6 +347,10 @@ public:
+   bool try_update_prb_limits(std::optional<unsigned> max_dl_prbs, std::optional<unsigned> max_ul_prbs);
+   /// Updates the requested UE MCS limits if all supplied values are valid.
+   bool try_update_mcs_limits(std::optional<unsigned> max_dl_mcs, std::optional<unsigned> max_ul_mcs);
++
++  /// Updates the PUSCH target SINR for the UE if the requested value is valid.
++  bool try_update_target_pusch_sinr(float target_sinr_db);
++
+   /// Returns whether UE configuration is considered complete or not for scheduling the UE as a non-fallback UE.
+   /// \remark UE can be scheduled in fallback scheduler even if UE does not have a complete configuration.
+   bool is_ue_cfg_complete() const;
+diff --git a/lib/scheduler/logging/cell_metrics_handler.cpp b/lib/scheduler/logging/cell_metrics_handler.cpp
+index 8b56ea5619..5ab8a03771 100644
+--- a/lib/scheduler/logging/cell_metrics_handler.cpp
++++ b/lib/scheduler/logging/cell_metrics_handler.cpp
+@@ -102,6 +102,15 @@ void cell_metrics_handler::handle_ue_reconfiguration(du_ue_index_t ue_index)
+     data.filtered_events_counter++;
+   }
+ }
++void cell_metrics_handler::set_ue_target_pusch_sinr(du_ue_index_t ue_index, float target_sinr_db)
++{
++  if (not enabled() or not ues.contains(ue_index)) {
++    return;
++  }
++
++  ues[ue_index].target_pusch_sinr_db = target_sinr_db;
++}
++
+ void cell_metrics_handler::set_ue_mcs_limits(du_ue_index_t ue_index,
+                                             unsigned      max_dl_mcs,
+                                             unsigned      max_ul_mcs)
+@@ -707,6 +716,7 @@ cell_metrics_handler::ue_metric_context::compute_report(std::chrono::microsecond
+   ret.max_ul_prbs         = max_ul_prbs;
+   ret.max_dl_mcs          = max_dl_mcs;
+   ret.max_ul_mcs          = max_ul_mcs;
++  ret.target_pusch_sinr_db = target_pusch_sinr_db;
+   ret.cqi_stats           = data.cqi;
+   ret.dl_ri_stats         = data.dl_ri;
+   uint8_t mcs             = data.nof_dl_cws > 0 ? std::round(static_cast<float>(data.dl_mcs) / data.nof_dl_cws) : 0;
+diff --git a/lib/scheduler/logging/cell_metrics_handler.h b/lib/scheduler/logging/cell_metrics_handler.h
+index e5c8b47d58..3e4cebbabc 100644
+--- a/lib/scheduler/logging/cell_metrics_handler.h
++++ b/lib/scheduler/logging/cell_metrics_handler.h
+@@ -104,6 +104,7 @@ class cell_metrics_handler final : public sched_metrics_ue_configurator
+     std::optional<unsigned> max_ul_prbs;
+     std::optional<unsigned> max_dl_mcs;
+     std::optional<unsigned> max_ul_mcs;
++    std::optional<float> target_pusch_sinr_db;
+     /// Set when the UE has been removed. The context is kept until the next periodic report so that metrics accumulated
+     /// since the last report (e.g. CRC KOs) are reported instead of discarded, and is erased right after.
+     bool               pending_removal = false;
+@@ -221,6 +222,8 @@ public:
+   void set_ue_prb_limits(du_ue_index_t ue_index, unsigned max_dl_prbs, unsigned max_ul_prbs);
+   /// Updates the configured MCS limits reported for a UE.
+   void set_ue_mcs_limits(du_ue_index_t ue_index, unsigned max_dl_mcs, unsigned max_ul_mcs);
++  /// Updates the configured PUSCH target SINR reported for a UE.
++  void set_ue_target_pusch_sinr(du_ue_index_t ue_index, float target_sinr_db);
+   /// \brief Register removal of a UE.
+   void handle_ue_deletion(du_ue_index_t ue_index) override;
+ 
+diff --git a/lib/scheduler/support/pusch_power_controller.cpp b/lib/scheduler/support/pusch_power_controller.cpp
+index 717501fbe4..a9b913ce6d 100644
+--- a/lib/scheduler/support/pusch_power_controller.cpp
++++ b/lib/scheduler/support/pusch_power_controller.cpp
+@@ -19,7 +19,7 @@ pusch_power_controller::pusch_power_controller(const ue_cell_configuration&    u
+   p0_nominal_pusch(ue_cell_cfg.cell_cfg_common.params.ul_cfg_common.init_ul_bwp.pusch_cfg_common.value()
+                        .p0_nominal_with_grant.value()),
+   channel_state_manager(ch_state_manager),
+-  pusch_sinr_target_dB(ue_cell_cfg.cell_cfg_common.expert_cfg.ue.ul_power_ctrl.target_pusch_sinr),
++  pusch_sinr_target_dB(ue_cell_cfg.get_target_pusch_sinr()),
+   ref_path_loss_for_target_sinr(
+       ue_cell_cfg.cell_cfg_common.expert_cfg.ue.ul_power_ctrl.path_loss_for_target_pusch_sinr),
+   tpc_adjust_prohibit_time_sl([&ue_cell_cfg]() -> unsigned {
+@@ -51,6 +51,8 @@ pusch_power_controller::pusch_power_controller(const ue_cell_configuration&    u
+ 
+ void pusch_power_controller::reconfigure(const ue_cell_configuration& ue_cell_cfg)
+ {
++  pusch_sinr_target_dB = ue_cell_cfg.get_target_pusch_sinr();
++
+   if (ue_cell_cfg.init_bwp().ul.ded() != nullptr and ue_cell_cfg.init_bwp().ul.ded()->pusch_cfg.has_value() and
+       ue_cell_cfg.init_bwp().ul.ded()->pusch_cfg.value().pusch_pwr_ctrl.has_value()) {
+     pusch_pwr_ctrl.emplace(ue_cell_cfg.init_bwp().ul.ded()->pusch_cfg.value().pusch_pwr_ctrl.value());
+diff --git a/lib/scheduler/support/pusch_power_controller.h b/lib/scheduler/support/pusch_power_controller.h
+index 80f7bff001..090c3189a9 100644
+--- a/lib/scheduler/support/pusch_power_controller.h
++++ b/lib/scheduler/support/pusch_power_controller.h
+@@ -82,7 +82,7 @@ private:
+   };
+ 
+   /// PUSCH SINR target that would be achieved with closed-loop power control at the reference path-loss.
+-  const float pusch_sinr_target_dB;
++  float pusch_sinr_target_dB;
+   /// Reference path-loss, in dB, for which the UE would achieve the target SINR \c pusch_sinr_target_dB through
+   /// closed-loop power control.
+   const float    ref_path_loss_for_target_sinr;
+diff --git a/tests/unittests/apps/units/flexible_du/du_high/du_high_remote_commands_test.cpp b/tests/unittests/apps/units/flexible_du/du_high/du_high_remote_commands_test.cpp
+index a64dce194a..a2e48e9fd0 100644
+--- a/tests/unittests/apps/units/flexible_du/du_high/du_high_remote_commands_test.cpp
++++ b/tests/unittests/apps/units/flexible_du/du_high/du_high_remote_commands_test.cpp
+@@ -41,6 +41,15 @@ public:
+   }
+   std::optional<odu::du_ue_mcs_config_request> last_mcs_req;
+ 
++  std::optional<odu::du_ue_pusch_power_config_request> last_pusch_power_req;
++
++  odu::du_ue_pusch_power_config_response
++  handle_sync_ue_pusch_power_config(const odu::du_ue_pusch_power_config_request& req) override
++  {
++    last_pusch_power_req = req;
++    return odu::du_ue_pusch_power_config_response{next_response_success};
++  }
++
+   odu::du_ue_mcs_config_response handle_sync_ue_mcs_config(const odu::du_ue_mcs_config_request& req) override
+   {
+     last_mcs_req = req;
+@@ -1348,6 +1357,176 @@ TEST(ue_prb_limits_set_remote_command, propagates_du_configuration_failure)
+ 
+ // --- ue_mcs_limits_set: valid configuration requests ---
+ 
++// --- ue_pusch_power_control_set ---
++
++TEST(ue_pusch_power_control_set_remote_command, accepts_valid_target)
++{
++  capturing_du_configurator mock;
++  ue_pusch_power_control_remote_command cmd{mock};
++
++  auto res = cmd.execute({{"rnti", 68}, {"target_sinr_db", 15}});
++
++  ASSERT_TRUE(res.has_value());
++  ASSERT_TRUE(mock.last_pusch_power_req.has_value());
++  EXPECT_EQ(mock.last_pusch_power_req->rnti, to_rnti(68));
++  EXPECT_EQ(mock.last_pusch_power_req->target_pusch_sinr, 15.0f);
++}
++
++TEST(ue_pusch_power_control_set_remote_command, accepts_fractional_target)
++{
++  capturing_du_configurator mock;
++  ue_pusch_power_control_remote_command cmd{mock};
++
++  auto res = cmd.execute({{"rnti", 68}, {"target_sinr_db", 12.5}});
++
++  ASSERT_TRUE(res.has_value());
++  ASSERT_TRUE(mock.last_pusch_power_req.has_value());
++  EXPECT_EQ(mock.last_pusch_power_req->target_pusch_sinr, 12.5f);
++}
++
++TEST(ue_pusch_power_control_set_remote_command, accepts_valid_boundaries)
++{
++  for (float value : {-5.0f, 0.0f, 30.0f}) {
++    SCOPED_TRACE(value);
++
++    capturing_du_configurator mock;
++    ue_pusch_power_control_remote_command cmd{mock};
++
++    auto res = cmd.execute({{"rnti", 68}, {"target_sinr_db", value}});
++
++    ASSERT_TRUE(res.has_value());
++    ASSERT_TRUE(mock.last_pusch_power_req.has_value());
++    EXPECT_EQ(mock.last_pusch_power_req->target_pusch_sinr, value);
++  }
++}
++
++TEST(ue_pusch_power_control_set_remote_command, rejects_non_object_request)
++{
++  capturing_du_configurator mock;
++  ue_pusch_power_control_remote_command cmd{mock};
++
++  auto res = cmd.execute(nlohmann::json::array());
++
++  EXPECT_FALSE(res.has_value());
++  EXPECT_FALSE(mock.last_pusch_power_req.has_value());
++}
++
++TEST(ue_pusch_power_control_set_remote_command, rejects_missing_rnti)
++{
++  capturing_du_configurator mock;
++  ue_pusch_power_control_remote_command cmd{mock};
++
++  auto res = cmd.execute({{"target_sinr_db", 15}});
++
++  EXPECT_FALSE(res.has_value());
++  EXPECT_FALSE(mock.last_pusch_power_req.has_value());
++}
++
++TEST(ue_pusch_power_control_set_remote_command, rejects_invalid_rnti)
++{
++  const auto values = nlohmann::json::array(
++      {0, -1, 65536, 68.5, "68", true, nullptr, std::numeric_limits<uint64_t>::max()});
++
++  for (const auto& value : values) {
++    SCOPED_TRACE(value.dump());
++
++    capturing_du_configurator mock;
++    ue_pusch_power_control_remote_command cmd{mock};
++
++    auto res = cmd.execute({{"rnti", value}, {"target_sinr_db", 15}});
++
++    EXPECT_FALSE(res.has_value());
++    EXPECT_FALSE(mock.last_pusch_power_req.has_value());
++  }
++}
++
++TEST(ue_pusch_power_control_set_remote_command, rejects_missing_target)
++{
++  capturing_du_configurator mock;
++  ue_pusch_power_control_remote_command cmd{mock};
++
++  auto res = cmd.execute({{"rnti", 68}});
++
++  EXPECT_FALSE(res.has_value());
++  EXPECT_FALSE(mock.last_pusch_power_req.has_value());
++}
++
++TEST(ue_pusch_power_control_set_remote_command, rejects_invalid_targets)
++{
++  const auto values = nlohmann::json::array(
++      {-6, -5.01, 30.01, 31, 100, "15", true, false, nullptr,
++       nlohmann::json::array(), nlohmann::json::object()});
++
++  for (const auto& value : values) {
++    SCOPED_TRACE(value.dump());
++
++    capturing_du_configurator mock;
++    ue_pusch_power_control_remote_command cmd{mock};
++
++    auto res = cmd.execute({{"rnti", 68}, {"target_sinr_db", value}});
++
++    EXPECT_FALSE(res.has_value());
++    EXPECT_FALSE(mock.last_pusch_power_req.has_value());
++  }
++}
++
++TEST(ue_pusch_power_control_set_remote_command, rejects_mixed_configuration)
++{
++  for (const auto* key : {"max_dl_prbs", "max_ul_prbs", "max_dl_mcs", "max_ul_mcs"}) {
++    SCOPED_TRACE(key);
++
++    capturing_du_configurator mock;
++    ue_pusch_power_control_remote_command cmd{mock};
++
++    auto res = cmd.execute({{"rnti", 68}, {"target_sinr_db", 15}, {key, 10}});
++
++    EXPECT_FALSE(res.has_value());
++    EXPECT_FALSE(mock.last_pusch_power_req.has_value());
++    EXPECT_FALSE(mock.last_prb_req.has_value());
++    EXPECT_FALSE(mock.last_mcs_req.has_value());
++  }
++}
++
++TEST(ue_prb_limits_set_remote_command, rejects_mixed_power_configuration)
++{
++  capturing_du_configurator mock;
++  ue_prb_limits_remote_command cmd{mock};
++
++  auto res = cmd.execute({{"rnti", 68}, {"max_dl_prbs", 25}, {"target_sinr_db", 15}});
++
++  EXPECT_FALSE(res.has_value());
++  EXPECT_FALSE(mock.last_prb_req.has_value());
++  EXPECT_FALSE(mock.last_pusch_power_req.has_value());
++}
++
++TEST(ue_mcs_limits_set_remote_command, rejects_mixed_power_configuration)
++{
++  capturing_du_configurator mock;
++  ue_mcs_limits_remote_command cmd{mock};
++
++  auto res = cmd.execute({{"rnti", 68}, {"max_dl_mcs", 18}, {"target_sinr_db", 15}});
++
++  EXPECT_FALSE(res.has_value());
++  EXPECT_FALSE(mock.last_mcs_req.has_value());
++  EXPECT_FALSE(mock.last_pusch_power_req.has_value());
++}
++
++TEST(ue_pusch_power_control_set_remote_command, propagates_du_configuration_failure)
++{
++  capturing_du_configurator mock;
++  ue_pusch_power_control_remote_command cmd{mock};
++
++  mock.next_response_success = false;
++
++  auto res = cmd.execute({{"rnti", 68}, {"target_sinr_db", 15}});
++
++  ASSERT_FALSE(res.has_value());
++  ASSERT_TRUE(mock.last_pusch_power_req.has_value());
++  EXPECT_EQ(mock.last_pusch_power_req->rnti, to_rnti(68));
++  EXPECT_EQ(mock.last_pusch_power_req->target_pusch_sinr, 15.0f);
++  EXPECT_NE(res.error().find("DU"), std::string::npos);
++}
++
+ TEST(ue_mcs_limits_set_remote_command, accepts_downlink_only)
+ {
+   capturing_du_configurator    mock;
+diff --git a/tests/unittests/du_manager/sib19_value_tag_test.cpp b/tests/unittests/du_manager/sib19_value_tag_test.cpp
+index bdb92ebd5c..bc330ff084 100644
+--- a/tests/unittests/du_manager/sib19_value_tag_test.cpp
++++ b/tests/unittests/du_manager/sib19_value_tag_test.cpp
+@@ -39,6 +39,12 @@ public:
+   {
+     return {false};
+   }
++  du_ue_pusch_power_config_response
++  handle_sync_ue_pusch_power_config(const du_ue_pusch_power_config_request&) override
++  {
++    return {};
++  }
++
+   du_ue_mcs_config_response handle_sync_ue_mcs_config(const du_ue_mcs_config_request&) override
+   {
+     return {false};
+diff --git a/tests/unittests/e2/common/e2_test_helpers.h b/tests/unittests/e2/common/e2_test_helpers.h
+index abf0d601db..ba57c13dc0 100644
+--- a/tests/unittests/e2/common/e2_test_helpers.h
++++ b/tests/unittests/e2/common/e2_test_helpers.h
+@@ -1100,6 +1100,12 @@ public:
+   {
+     return {false};
+   }
++  odu::du_ue_pusch_power_config_response
++  handle_sync_ue_pusch_power_config(const odu::du_ue_pusch_power_config_request&) override
++  {
++    return {};
++  }
++
+   odu::du_ue_mcs_config_response handle_sync_ue_mcs_config(const odu::du_ue_mcs_config_request&) override
+   {
+     return {false};
+diff --git a/tests/unittests/e2/e2sm_ccc_control_executor_test.cpp b/tests/unittests/e2/e2sm_ccc_control_executor_test.cpp
+index 899d3031cd..e7fddc984d 100644
+--- a/tests/unittests/e2/e2sm_ccc_control_executor_test.cpp
++++ b/tests/unittests/e2/e2sm_ccc_control_executor_test.cpp
+@@ -31,6 +31,12 @@ public:
+   {
+     return {false};
+   }
++  odu::du_ue_pusch_power_config_response
++  handle_sync_ue_pusch_power_config(const odu::du_ue_pusch_power_config_request&) override
++  {
++    return {};
++  }
++
+   odu::du_ue_mcs_config_response handle_sync_ue_mcs_config(const odu::du_ue_mcs_config_request&) override
+   {
+     return {false};
+diff --git a/tests/unittests/scheduler/ue_context/pusch_power_control_test.cpp b/tests/unittests/scheduler/ue_context/pusch_power_control_test.cpp
+index 2f5781600c..f9faa192b2 100644
+--- a/tests/unittests/scheduler/ue_context/pusch_power_control_test.cpp
++++ b/tests/unittests/scheduler/ue_context/pusch_power_control_test.cpp
+@@ -10,6 +10,7 @@
+ #include "ocudu/ran/power_control/tpc_mapping.h"
+ #include "ocudu/scheduler/config/scheduler_expert_config_factory.h"
+ #include <gtest/gtest.h>
++#include <limits>
+ 
+ using namespace ocudu;
+ 
+@@ -708,3 +709,110 @@ TEST_F(pusch_cl_pw_control_bounds_test_bench, when_phr_is_non_positive_cl_stops_
+ 
+   ASSERT_TRUE(convergence_reached);
+ }
++
++
++// --- Runtime UE PUSCH target SINR configuration ---
++
++TEST_F(pusch_cl_pw_control_bounds_test_bench, runtime_target_sinr_update_and_restore)
++{
++  ue_configuration cfg(*ue_ded_cfgs.front());
++
++  const float original = cfg.pcell_cfg().get_target_pusch_sinr();
++
++  ASSERT_TRUE(cfg.try_update_target_pusch_sinr(15.0f));
++  EXPECT_FLOAT_EQ(cfg.pcell_cfg().get_target_pusch_sinr(), 15.0f);
++
++  ASSERT_TRUE(cfg.try_update_target_pusch_sinr(original));
++  EXPECT_FLOAT_EQ(cfg.pcell_cfg().get_target_pusch_sinr(), original);
++
++  EXPECT_FLOAT_EQ(ue_ded_cfgs.front()->pcell_cfg().get_target_pusch_sinr(), original);
++}
++
++TEST_F(pusch_cl_pw_control_bounds_test_bench, invalid_runtime_target_preserves_configuration)
++{
++  ue_configuration cfg(*ue_ded_cfgs.front());
++
++  ASSERT_TRUE(cfg.try_update_target_pusch_sinr(15.0f));
++
++  for (float value : {-6.0f, -5.01f, 30.01f, 31.0f,
++                      std::numeric_limits<float>::quiet_NaN(),
++                      std::numeric_limits<float>::infinity()}) {
++    SCOPED_TRACE(value);
++
++    EXPECT_FALSE(cfg.try_update_target_pusch_sinr(value));
++    EXPECT_FLOAT_EQ(cfg.pcell_cfg().get_target_pusch_sinr(), 15.0f);
++  }
++}
++
++TEST_F(pusch_cl_pw_control_bounds_test_bench, accepts_runtime_target_boundaries)
++{
++  ue_configuration cfg(*ue_ded_cfgs.front());
++
++  for (float value : {-5.0f, 0.0f, 12.5f, 30.0f}) {
++    SCOPED_TRACE(value);
++
++    ASSERT_TRUE(cfg.try_update_target_pusch_sinr(value));
++    EXPECT_FLOAT_EQ(cfg.pcell_cfg().get_target_pusch_sinr(), value);
++  }
++}
++
++TEST_F(pusch_cl_pw_control_bounds_test_bench, runtime_target_survives_prb_and_mcs_updates)
++{
++  ue_configuration cfg(*ue_ded_cfgs.front());
++
++  ASSERT_TRUE(cfg.try_update_target_pusch_sinr(12.5f));
++
++  ue_configuration updated(cfg);
++
++  ASSERT_TRUE(updated.try_update_prb_limits(25U, 30U));
++  ASSERT_TRUE(updated.try_update_mcs_limits(18U, 15U));
++
++  EXPECT_FLOAT_EQ(updated.pcell_cfg().get_target_pusch_sinr(), 12.5f);
++
++  ASSERT_TRUE(updated.try_update_target_pusch_sinr(20.0f));
++
++  EXPECT_EQ(updated.pcell_cfg().get_max_dl_mcs(), 18U);
++  EXPECT_EQ(updated.pcell_cfg().get_max_ul_mcs(), 15U);
++  EXPECT_EQ(updated.pcell_cfg().rrm_cfg().pdsch_grant_size_limits.stop(), 25U);
++  EXPECT_EQ(updated.pcell_cfg().rrm_cfg().pusch_grant_size_limits.stop(), 30U);
++  EXPECT_FLOAT_EQ(cfg.pcell_cfg().get_target_pusch_sinr(), 12.5f);
++}
++
++TEST_F(pusch_cl_pw_control_bounds_test_bench, runtime_target_changes_tpc_direction)
++{
++  ue_configuration cfg(*ue_ded_cfgs.front());
++
++  const unsigned numerology = to_numerology_value(subcarrier_spacing::kHz30);
++  slot_point sl(numerology, 8U);
++
++  // Provide a stable simulated uplink SINR.
++  for (unsigned i = 0; i != 100; ++i) {
++    ch_state_manager->update_pusch_snr(10.0f);
++  }
++
++  // Initialise the controller and provide sufficient power headroom.
++  EXPECT_EQ(ul_pw_ctrl_manager->compute_tpc_command(sl), 1U);
++  ul_pw_ctrl_manager->update_pusch_pw_ctrl_state(sl, NOF_PUSCH_PRBS);
++  ul_pw_ctrl_manager->handle_phr(make_phr_report(20), sl, ue_rnti);
++
++  // Target above measured SINR should request increased power.
++  ASSERT_TRUE(cfg.try_update_target_pusch_sinr(20.0f));
++  ul_pw_ctrl_manager->reconfigure(cfg.pcell_cfg());
++
++  sl = sl + 100U;
++  EXPECT_EQ(ul_pw_ctrl_manager->compute_tpc_command(sl), 3U);
++
++  // Target below measured SINR should request reduced power.
++  ASSERT_TRUE(cfg.try_update_target_pusch_sinr(5.0f));
++  ul_pw_ctrl_manager->reconfigure(cfg.pcell_cfg());
++
++  sl = sl + 100U;
++  EXPECT_EQ(ul_pw_ctrl_manager->compute_tpc_command(sl), 0U);
++
++  // Target equal to measured SINR should request no adjustment.
++  ASSERT_TRUE(cfg.try_update_target_pusch_sinr(10.0f));
++  ul_pw_ctrl_manager->reconfigure(cfg.pcell_cfg());
++
++  sl = sl + 100U;
++  EXPECT_EQ(ul_pw_ctrl_manager->compute_tpc_command(sl), 1U);
++}

@@ -60,10 +60,11 @@ Average measurement age went from 27.08s to 5.61s across 24 requests before and 
 - patches/0003-runtime-ue-mcs-control.patch: Modified OCUDU to allow changing DL and UL MCS limits independently through the websocket. Also added the configured MCS limits to the existing UE measurements. Apply after 0002.
 - patches/0004-test-ue-slice-support.patch: Modified OCUDU to support network slicing with the simulated UE. Apply after 0003.
 - patches/0005-test-ue-ssb-power-support.patch: Modified the test mode F1AP adapter to acknowledge gNB-DU configuration updates. Apply after 0004.
+- patches/0006-runtime-ue-pusch-power-control.patch: Modified OCUDU to allow changing the target PUSCH SINR for individual UEs through the websocket. Also added the configured target SINR to the existing UE measurements. Apply after 0005.
 
-Verified that applying all 5 patches in order to the original OCUDU commit reproduces the modified source and test files.
+Verified that applying all 6 patches in order to the original OCUDU commit reproduces the modified source and test files.
 
-Git tree hash: 72364c623c230e38b1b156705367d9fd1b66235c
+Git tree hash: d740f41e4902345b4dfabc5a222649d5319e9ac9
 
 ## Current Progress
 
@@ -113,15 +114,29 @@ Results in testing/configuration/runtime_ssb_power_results.md.
 
 Saved the working docker image as ocudu/gnb:runtime-ssb.
 
+Added ue_pusch_power_control_set websocket command to OCUDU. Also added target_pusch_sinr_db to the measurements sent to InfluxDB.
+
+Tested changing the target PUSCH SINR from 10dB to 15dB, 5dB, 12.5dB and back to 10dB without restarting the gNB. All configuration changes appeared correctly in InfluxDB and didn't affect the existing PRB and MCS limits.
+
+The simulated UE has a hardcoded uplink SINR of 100dB and doesn't provide power headroom reports through the existing test traffic so couldn't verify the effect on actual UE transmit power.
+
+Added 5 scheduler tests including one to verify that changing the target SINR results in the expected transmit power control commands.
+
+All 92 remote command tests and 186 scheduler tests passed.
+
+Results in testing/configuration/runtime_ue_power_results.md.
+
+Saved the working docker image as ocudu/gnb:runtime-ue-power.
+
 ## Current Issues
 
 Still getting real-time failures, need to investigate further and see how much of an impact this will have on experiments.
 
 Some measurements unavailable or contain simulated placeholder values.
 
-Need to integrate PRB, MCS, RRM and SSB configuration with AI-NNC and implement rollback.
+Need to integrate PRB, MCS, RRM, SSB and UE power configuration with AI-NNC and implement rollback.
 
-Need to investigate whether UE power control can be implemented and meaningfully tested with the simulated UE.
+Unable to verify actual RF power changes using the dummy radio and simulated UE.
 
 Encountered an issue where the srsRAN node was no longer registered despite still running and sending alive messages. Restarting the node resolved this, need to investigate why this happened.
 
