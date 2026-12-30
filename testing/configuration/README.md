@@ -29,6 +29,24 @@ Tested changing PRB and MCS limits together to make sure changing one doesn't ov
 
 Results in runtime_mcs_results.md.
 
+## Runtime RRM Policy Testing
+
+Added runtime_rrm_policy.py to send commands directly to OCUDU through the websocket and collect_rrm_measurements.py to retrieve measurements from InfluxDB and save to CSV.
+
+Modified OCUDU to support network slicing with the simulated UE. Tested changing minimum and maximum PRB allocation ratios for a network slice without restarting the gNB.
+
+## Runtime SSB Power Testing
+
+Added runtime_ssb_power.py to send commands directly to OCUDU through the websocket.
+
+Modified the test mode F1AP adapter to acknowledge gNB-DU configuration updates. Tested reducing, increasing and restoring SSB power without restarting the gNB.
+
+Using a dummy radio so can't verify the effect on signal strength or coverage.
+
+10 offline Python checks passed.
+
+Results in runtime_ssb_power_results.md.
+
 ## OCUDU Unit Tests
 
 Added 10 C++ tests for PRB configuration and another 14 when implementing MCS configuration.

@@ -1,0 +1,21 @@
+diff --git a/lib/du/du_high/test_mode/f1c_du_test_mode_adapter.cpp b/lib/du/du_high/test_mode/f1c_du_test_mode_adapter.cpp
+index 971388ad57..a985b6c968 100644
+--- a/lib/du/du_high/test_mode/f1c_du_test_mode_adapter.cpp
++++ b/lib/du/du_high/test_mode/f1c_du_test_mode_adapter.cpp
+@@ -162,6 +162,16 @@ void f1c_du_test_mode_adapter::handle_tx_init(const f1ap_message& msg)
+       rx_notifier->on_new_message(resp);
+     } break;
+ 
++    case f1ap_elem_procs_o::init_msg_c::types_opts::gnb_du_cfg_upd: {
++      const auto& req = msg.pdu.init_msg().value.gnb_du_cfg_upd();
++      f1ap_message resp;
++      resp.pdu.set_successful_outcome().load_info_obj(ASN1_F1AP_ID_GNB_DU_CFG_UPD);
++      auto& ack           = resp.pdu.successful_outcome().value.gnb_du_cfg_upd_ack();
++      ack->transaction_id = req->transaction_id;
++
++      logger.info("TEST_MODE: Injected gNB-DU Configuration Update Acknowledge");
++      rx_notifier->on_new_message(resp);
++    } break;
+     case f1ap_elem_procs_o::init_msg_c::types_opts::f1_removal_request: {
+       const auto&  ie = msg.pdu.init_msg().value.f1_removal_request();
+       f1ap_message resp;

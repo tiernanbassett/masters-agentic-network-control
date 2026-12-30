@@ -22,7 +22,7 @@ Accessed using SSH and VS Code Remote SSH. No memory issues encountered so far.
 
 Different configurations for testing OCUDU with and without a simulated UE, as well as different bandwidths and time scaling factors.
 
-Currently using gnb_simulated_dev_ue_delay7.yml, 20MHz bandwidth, time scaling of 10, max_proc_delay of 7 and 1 simulated UE.
+Currently using gnb_simulated_dev_ue_delay7_slicing.yml, 20MHz bandwidth, time scaling of 10, max_proc_delay of 7 and 1 simulated UE.
 
 Was getting a lot of real-time failures, possibly due to shared CPUs on the VPS. Tried increasing max_proc_delay from the default of 5 to 7 to give more time for processing. Seems to have helped, approximately 43% less real-time failure warnings on average across 2 tests compared to the original test. Need to do more testing to see how consistent this is.
 
@@ -58,10 +58,12 @@ Average measurement age went from 27.08s to 5.61s across 24 requests before and 
 - patches/0001-ue-prb-telemetry.patch: Modified OCUDU to include the configured uplink and downlink PRB limits in the existing UE measurements. Also fixed a potential issue when looking up an unknown RNTI.
 - patches/0002-runtime-ue-prb-control.patch: Modified OCUDU to allow changing DL and UL PRB limits independently through the websocket. Apply after 0001.
 - patches/0003-runtime-ue-mcs-control.patch: Modified OCUDU to allow changing DL and UL MCS limits independently through the websocket. Also added the configured MCS limits to the existing UE measurements. Apply after 0002.
+- patches/0004-test-ue-slice-support.patch: Modified OCUDU to support network slicing with the simulated UE. Apply after 0003.
+- patches/0005-test-ue-ssb-power-support.patch: Modified the test mode F1AP adapter to acknowledge gNB-DU configuration updates. Apply after 0004.
 
-Verified that applying all 3 patches in order to the original OCUDU commit reproduces the modified source and test files.
+Verified that applying all 5 patches in order to the original OCUDU commit reproduces the modified source and test files.
 
-Git tree hash: a9550f955e73d696aeb22aabb9bfb31c4f4c1bed
+Git tree hash: 72364c623c230e38b1b156705367d9fd1b66235c
 
 ## Current Progress
 
@@ -101,15 +103,25 @@ Saved the working docker image as ocudu/gnb:runtime-mcs.
 
 Built and ran du_high_remote_commands_test in a separate docker container. All 80 tests passed including the new PRB and MCS tests.
 
+Modified OCUDU to support network slicing with the simulated UE. Tested changing RRM policy ratios through the websocket without restarting the gNB.
+
+OCUDU already supports changing SSB power but was getting timeouts whenever the power was changed. Modified the test mode F1AP adapter to acknowledge gNB-DU configuration updates which seems to have fixed this.
+
+Tested reducing, increasing and restoring SSB power without restarting the gNB. Using a dummy radio so can't verify the effect on signal strength or coverage.
+
+Results in testing/configuration/runtime_ssb_power_results.md.
+
+Saved the working docker image as ocudu/gnb:runtime-ssb.
+
 ## Current Issues
 
 Still getting real-time failures, need to investigate further and see how much of an impact this will have on experiments.
 
 Some measurements unavailable or contain simulated placeholder values.
 
-Need to integrate the new PRB and MCS commands with AI-NNC and implement rollback.
+Need to integrate PRB, MCS, RRM and SSB configuration with AI-NNC and implement rollback.
 
-Need to investigate whether power control can be implemented and meaningfully tested with the simulated UE.
+Need to investigate whether UE power control can be implemented and meaningfully tested with the simulated UE.
 
 Encountered an issue where the srsRAN node was no longer registered despite still running and sending alive messages. Restarting the node resolved this, need to investigate why this happened.
 

@@ -81,7 +81,13 @@ Can now independently change 4 parameters for each UE (max DL PRBs, max UL PRBs,
 
 Could use these to test how the agent responds to performance degradation caused by its own configuration changes, whether it can identify which change caused the degradation and whether it can restore the previous configuration.
 
-Need to investigate power control as another possible action, depends on whether changes have a measurable effect with the simulated UE.
+Added RRM policy configuration so the agent can change minimum and maximum PRB allocation ratios for individual network slices.
+
+Also tested changing SSB power at cell level. Had to modify the test mode F1AP adapter to get this working with the simulated UE.
+
+Can verify that the configuration changes are processed but can't verify the effect on signal strength or coverage using a dummy radio. Could still use this to test the agent's guardrails and rollback functionality.
+
+Need to investigate whether UE power control can be implemented and meaningfully tested with the simulated UE.
 
 Thinking of having one get_network_summary() tool which returns all measurements + current configuration. Agent can then decide what commands to issue, if a rollback is needed or if no action is needed. Command validators in the apps act as pre-action guardrails.
 

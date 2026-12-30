@@ -59,3 +59,5 @@
 - **21/12/2026:** ChatGPT used to help investigate the OCUDU C++ source code and expose metrics and configurations.
 - **24/12/2026:** ChatGPT used to help investigate the OCUDU C++ source code to expose prb configurations. Used to create tests of OCUDU changes.
 - **26/12/2026:** ChatGPT used to help investigate the OCUDU C++ source code to expose mcs configurations. Used to create tests of OCUDU changes.
+- **28/12/2026:** ChatGPT used to help investigate the OCUDU C++ source code to expose rrm policy configurations. Used to create tests of OCUDU changes.
+- **29/12/2026:** ChatGPT used to help investigate the OCUDU C++ source code to expose ssb power configurations. Used to create tests of OCUDU changes.
