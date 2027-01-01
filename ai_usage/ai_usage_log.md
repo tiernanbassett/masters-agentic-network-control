@@ -62,3 +62,4 @@
 - **28/12/2026:** ChatGPT used to help investigate the OCUDU C++ source code to expose rrm policy configurations. Used to create tests of OCUDU changes.
 - **29/12/2026:** ChatGPT used to help investigate the OCUDU C++ source code to expose ssb power configurations. Used to create tests of OCUDU changes.
 - **30/12/2026:** ChatGPT used to help investigate the OCUDU C++ source code to expose UE power control configuration. Used to create unit tests, implement runtime testing scripts and troubleshoot InfluxDB queries.
+- **01/01/2027:** ChatGPT used to help implement the 5 configuration commands in AI-NNC and the wireless node adapter. Also used to create unit tests, automate MCP experiments, and troubleshoot docker.

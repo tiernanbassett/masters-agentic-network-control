@@ -101,3 +101,17 @@ Thinking of having one get_network_summary() tool which returns all measurements
 Past actions + associated results, past measurements, past parameters (could possibly combine measurmeents and parameters into one tool call), could use timestamps for actions and the following measurements. Need to know the current measurements + configuration, as well as the last one (checkpoint) in case of rollback.
 
 For memory: SQLite, Postgres, MongoDB, Redis, HydraDB
+
+## Configuration Application
+
+Integrated all 5 commands with AI-NNC. Decided to use the existing message broker and send websocket commands from the wireless node adapter.
+
+Added separate execution switches for each command so I can test them independently. All disabled by default.
+
+Also added validation at the node to restrict execution to the configured UE, cell and slice.
+
+Noticed MCP can return success even when a command is rejected. Need to check the actual command status. Also sent doesn't necessarily mean executed so need to verify the result using measurements.
+
+PRB, MCS and RRM all seem useful for testing degradation and rollback. Restricting DL PRBs and MCS mainly affected DL throughput whereas restricting the slice affected both DL and UL.
+
+Need to look at retrieving the current RRM and SSB configuration for checkpointing and rollback.

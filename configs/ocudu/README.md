@@ -78,7 +78,7 @@ Successfully retrieved and stored 2 fresh observations using LangGraph, both con
 
 Configuration application successfully running on the VPS alongside the measurement application.
 
-Tested issuing PRB configurations through MCP. Invalid configuration rejected by the command validator, valid configuration successfully sent through the message broker and received by the srsRAN node adapter. Actual execution through AI-NNC still disabled.
+Tested issuing PRB configurations through MCP. Invalid configuration rejected by the command validator, valid configuration successfully sent through the message broker and received by the srsRAN node adapter. Execution now supported through the wireless node adapter.
 
 Modified the OCUDU C++ source code to include max_dl_prbs and max_ul_prbs in the measurements sent to InfluxDB. Rebuilt the gNB docker image.
 
@@ -128,13 +128,19 @@ Results in testing/configuration/runtime_ue_power_results.md.
 
 Saved the working docker image as ocudu/gnb:runtime-ue-power.
 
+Integrated PRB, MCS, RRM policy, SSB power and UE power control with AI-NNC.
+
+Tested all 5 through MCP without restarting the gNB. Added docker-compose.controls.yml to enable and disable individual commands.
+
+Results in testing/configuration/mcp_configuration_results.md.
+
 ## Current Issues
 
 Still getting real-time failures, need to investigate further and see how much of an impact this will have on experiments.
 
 Some measurements unavailable or contain simulated placeholder values.
 
-Need to integrate PRB, MCS, RRM, SSB and UE power configuration with AI-NNC and implement rollback.
+Still need to implement rollback.
 
 Unable to verify actual RF power changes using the dummy radio and simulated UE.
 

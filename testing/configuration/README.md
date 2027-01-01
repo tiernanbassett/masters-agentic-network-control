@@ -1,11 +1,35 @@
 # Configuration Testing
 
 Command flow:
-MCP -> Configuration app -> Command validator -> Message broker -> srsRAN node adapter
+MCP -> Configuration app -> Command validator -> Message broker -> srsRAN node adapter -> OCUDU websocket
 
-21 unit tests for command validation, serialisation and submission using mocked transmission.
+Added support for configuring PRB limits, MCS limits, RRM policy ratios, SSB power and UE PUSCH target SINR through MCP.
 
-Tested issuing valid and invalid PRB configurations through MCP. Invalid configuration rejected by validator, valid configuration received by node adapter. Actual execution through AI-NNC still disabled.
+271 offline tests passed including application validation, command serialisation, runtime RRM tests and mocked node execution.
+
+Tested all 5 commands through MCP with the simulated UE. Also tested invalid configurations, unapproved UEs, cells and slices and disabling execution.
+
+Results in mcp_configuration_results.md.
+
+## Running MCP Experiments
+
+Use docker-compose.controls.yml alongside docker-compose.srsran.yml and docker-compose.srsran.vps.yml.
+
+All commands disabled by default. Enable whichever one is being tested and recreate srsran_node.
+
+| Environment variable | Experiment |
+|---|---|
+| OCUDU_PRB_EXECUTION_ENABLED | mcp_ue_prb_experiment.py |
+| OCUDU_MCS_EXECUTION_ENABLED | mcp_ue_mcs_experiment.py |
+| OCUDU_RRM_EXECUTION_ENABLED | mcp_rrm_experiment.py |
+| OCUDU_SSB_EXECUTION_ENABLED | mcp_ssb_power_experiment.py |
+| OCUDU_UE_POWER_EXECUTION_ENABLED | mcp_ue_power_experiment.py |
+
+Run the corresponding script with --apply. Each experiment attempts to restore the original test configuration afterwards.
+
+Measurements and results saved under ~/experimental-logs/.
+
+Disable execution again when finished.
 
 ## Runtime PRB Testing
 

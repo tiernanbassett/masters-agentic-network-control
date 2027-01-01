@@ -8,16 +8,15 @@
 """
 srsRAN Configuration Control Application.
 
-Validates and submits RRM configuration commands to OCUDU
-through the AI-Native Network Controller.
+Validates and submits UE PRB limits, UE MCS limits, slice RRM
+policies, cell SSB power and UE PUSCH target SINR configuration
+commands through AI-NNC.
 
-Configuration execution is initially disabled until the
-safety and recovery mechanisms have been implemented.
+Live execution is controlled independently by the wireless node.
 """
 
 from ai_nn_controller.decorators.aic_app import aic_app
 from ai_nn_controller.decorators.command_validator import command_validator
-from ai_nn_controller.decorators.agent_controlled import agent_controlled
 from ai_nn_controller.AicApp import AicApp
 from ai_nn_controller.AicController import AicController
 from typing import Optional, Tuple
@@ -32,7 +31,7 @@ class SrsranConfigApp(AicApp):
     """
     Configuration control application for OCUDU.
 
-    Responsible for validating RRM policy configuration requests
+    Validates UE, network slice and cell configuration requests
     before submitting commands through AI-NNC.
     """
 
@@ -41,80 +40,130 @@ class SrsranConfigApp(AicApp):
 
     read_measurements = {}
 
-    # Disabled until configuration execution and rollback are ready
-    control_functions = {10: ["SET_RRM_POLICY"]}
+    # Live execution is controlled separately by the wireless node.
+    control_functions = {
+        10: [
+            "SET_RRM_POLICY",
+            "SET_UE_PRB_LIMITS",
+            "SET_UE_MCS_LIMITS",
+            "SET_SSB_POWER",
+            "SET_UE_PUSCH_POWER_CONTROL",
+        ]
+    }
 
-    MIN_PRB_POLICY_RATIO = 0
-    MAX_PRB_POLICY_RATIO = 100
+    @classmethod
+    @command_validator("SET_UE_PRB_LIMITS")
+    def validate_set_ue_prb_limits(
+        cls, params: dict
+    ) -> Tuple[bool, Optional[str]]:
+        """Validate a UE PRB configuration request."""
+
+        if not isinstance(params, dict):
+            return False, "Configuration parameters must be a dictionary"
+
+        if "node_id" not in params:
+            return False, "node_id parameter is required"
+
+        value = params.copy()
+        node_id = value.pop("node_id")
+
+        try:
+            commands.set_ue_prb_limits_handler(node_id, value)
+        except ValueError as error:
+            return False, str(error)
+
+        return True, None
+
+    @classmethod
+    @command_validator("SET_UE_MCS_LIMITS")
+    def validate_set_ue_mcs_limits(
+        cls, params: dict
+    ) -> Tuple[bool, Optional[str]]:
+        """Validate a UE MCS configuration request."""
+
+        if not isinstance(params, dict):
+            return False, "Configuration parameters must be a dictionary"
+
+        if "node_id" not in params:
+            return False, "node_id parameter is required"
+
+        value = params.copy()
+        node_id = value.pop("node_id")
+
+        try:
+            commands.set_ue_mcs_limits_handler(node_id, value)
+        except ValueError as error:
+            return False, str(error)
+
+        return True, None
+
+    @classmethod
+    @command_validator("SET_SSB_POWER")
+    def validate_set_ssb_power(
+        cls, params: dict
+    ) -> Tuple[bool, Optional[str]]:
+        """Validate a cell SSB power configuration request."""
+
+        if not isinstance(params, dict):
+            return False, "Configuration parameters must be a dictionary"
+
+        if "node_id" not in params:
+            return False, "node_id parameter is required"
+
+        value = params.copy()
+        node_id = value.pop("node_id")
+
+        try:
+            commands.set_ssb_power_handler(node_id, value)
+        except ValueError as error:
+            return False, str(error)
+
+        return True, None
+
+    @classmethod
+    @command_validator("SET_UE_PUSCH_POWER_CONTROL")
+    def validate_set_ue_pusch_power_control(
+        cls, params: dict
+    ) -> Tuple[bool, Optional[str]]:
+        """Validate a UE PUSCH target SINR configuration request."""
+
+        if not isinstance(params, dict):
+            return False, "Configuration parameters must be a dictionary"
+
+        if "node_id" not in params:
+            return False, "node_id parameter is required"
+
+        value = params.copy()
+        node_id = value.pop("node_id")
+
+        try:
+            commands.set_ue_pusch_power_control_handler(node_id, value)
+        except ValueError as error:
+            return False, str(error)
+
+        return True, None
 
     @classmethod
     @command_validator("SET_RRM_POLICY")
     def validate_set_rrm_policy(
         cls, params: dict
     ) -> Tuple[bool, Optional[str]]:
-        """Validate an RRM policy configuration request."""
+        """Validate a slice RRM configuration request."""
 
         if not isinstance(params, dict):
             return False, "Configuration parameters must be a dictionary"
 
-        required_fields = [
-            "node_id",
-            "plmn",
-            "sst",
-            "sd",
-            "min_prb_policy_ratio",
-            "max_prb_policy_ratio",
-            "dedicated_ratio",
-        ]
+        if "node_id" not in params:
+            return False, "node_id parameter is required"
 
-        for field in required_fields:
-            if field not in params:
-                return False, f"{field} parameter is required"
+        value = params.copy()
+        node_id = value.pop("node_id")
 
-        if set(params) != set(required_fields):
-            return False, "Unexpected configuration parameters"
+        try:
+            commands.set_rrm_policy_handler(node_id, value)
+        except ValueError as error:
+            return False, str(error)
 
-        if type(params["node_id"]) is not int or params["node_id"] != 10:
-            return False, "Only srsRAN node 10 is supported"
-
-        plmn = params["plmn"]
-        if (
-            not isinstance(plmn, str)
-            or len(plmn) not in (5, 6)
-            or not all("0" <= digit <= "9" for digit in plmn)
-        ):
-            return False, "plmn must be a 5- or 6-digit string"
-
-        if type(params["sst"]) is not int or not 1 <= params["sst"] <= 255:
-            return False, "sst must be an integer between 1 and 255"
-
-        if type(params["sd"]) is not int or not 0 <= params["sd"] <= 16777215:
-            return False, "sd must be a 24-bit unsigned integer"
-
-        ratio_fields = [
-            "min_prb_policy_ratio",
-            "max_prb_policy_ratio",
-            "dedicated_ratio",
-        ]
-
-        for field in ratio_fields:
-            value = params[field]
-
-            if type(value) is not int:
-                return False, f"{field} must be an integer"
-
-            if not cls.MIN_PRB_POLICY_RATIO <= value <= cls.MAX_PRB_POLICY_RATIO:
-                return False, f"{field} must be between 0 and 100"
-
-        if params["min_prb_policy_ratio"] > params["max_prb_policy_ratio"]:
-            return False, "Minimum PRB ratio cannot exceed maximum PRB ratio"
-
-        if params["dedicated_ratio"] > params["max_prb_policy_ratio"]:
-            return False, "Dedicated PRB ratio cannot exceed maximum PRB ratio"
-
-        # These checks establish basic input validity, not full safety.
-        # Approved slices, checkpointing, and execution preconditions
-        # must be verified before enabling configuration changes.
         return True, None
 
     @classmethod

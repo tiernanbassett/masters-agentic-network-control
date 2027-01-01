@@ -40,9 +40,9 @@ class TestRRMPolicy(unittest.TestCase):
         )
 
     def test_control_function_registered(self):
-        self.assertEqual(
-            SrsranConfigApp.control_functions,
-            {10: ["SET_RRM_POLICY"]},
+        self.assertIn(
+            "SET_RRM_POLICY",
+            SrsranConfigApp.control_functions[10],
         )
 
     def test_validator_registered(self):
@@ -145,6 +145,57 @@ class TestRRMPolicy(unittest.TestCase):
 
         self.assertEqual(json.loads(payload), expected)
     
+    def test_omitted_sd(self):
+        del self.params["sd"]
+        self.assertEqual(self.validate(), (True, None))
+
+    def test_omitted_sd_serialisation(self):
+        value = self.params.copy()
+        node_id = value.pop("node_id")
+        del value["sd"]
+
+        payload = json.loads(
+            execute_command("SET_RRM_POLICY", node_id, value)
+        )
+
+        member = payload["policies"]["rRMPolicyMemberList"][0]
+
+        self.assertEqual(member, {"plmn": "00101", "sst": 1})
+        self.assertNotIn("sd", member)
+
+    def test_zero_maximum_ratio(self):
+        self.params["min_prb_policy_ratio"] = 0
+        self.params["max_prb_policy_ratio"] = 0
+        self.assertFalse(self.validate()[0])
+
+    def test_reserved_sd(self):
+        self.params["sd"] = 0xFFFFFF
+        self.assertFalse(self.validate()[0])
+
+    def test_maximum_valid_sd(self):
+        self.params["sd"] = 0xFFFFFE
+        self.assertEqual(self.validate(), (True, None))
+
+    def test_nonzero_dedicated_ratio(self):
+        self.params["dedicated_ratio"] = 5
+        self.assertFalse(self.validate()[0])
+
+    def test_boolean_dedicated_ratio(self):
+        self.params["dedicated_ratio"] = False
+        self.assertFalse(self.validate()[0])
+
+    def test_baseline_configuration(self):
+        del self.params["sd"]
+        self.params["min_prb_policy_ratio"] = 0
+        self.params["max_prb_policy_ratio"] = 100
+        self.assertEqual(self.validate(), (True, None))
+
+    def test_restricted_configuration(self):
+        del self.params["sd"]
+        self.params["min_prb_policy_ratio"] = 0
+        self.params["max_prb_policy_ratio"] = 50
+        self.assertEqual(self.validate(), (True, None))
+
     def create_mock_controller(self):
         controller = Mock(spec=AicController)
 

@@ -31,11 +31,13 @@ def get_measurements():
                dl_mcs, ul_mcs,
                max_dl_mcs, max_ul_mcs,
                max_dl_prbs, max_ul_prbs,
+               target_pusch_sinr_db,
                dl_nof_ok, dl_nof_nok,
                ul_nof_ok, ul_nof_nok
         FROM ue
         WHERE time >= now() - INTERVAL '5 minutes'
           AND rnti = '68'
+          AND pci = '1'
         ORDER BY time DESC
         LIMIT 30
     """)
@@ -147,7 +149,10 @@ if __name__ == "__main__":
     parser.add_argument(
         "--output",
         type=Path,
-        default=Path.home() / "experimental-logs" / "2026-12-28",
+        default=(
+            Path.home() / "experimental-logs"
+            / datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        ),
     )
 
     args = parser.parse_args()
